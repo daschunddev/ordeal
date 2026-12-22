@@ -68,6 +68,7 @@ final class SeparateConnections implements PerActionResources
         if ($this->original->getDriverName() !== 'mysql') {
             throw new LogicException('SeparateConnections needs a MySQL connection.');
         }
+
         $this->managerConnections = new ReflectionProperty(DatabaseManager::class, 'connections');
 
         $config = self::singleHostConfig($this->original->getConfig());
@@ -75,16 +76,20 @@ final class SeparateConnections implements PerActionResources
         $journalLocation = new JournalLocation($server, $config['database']);
         $this->journal = CreatedRowsJournal::start($journalLocation);
         $guard = new OwnRowsGuard($writableTables, $this->journal);
+
         foreach ([self::CHECKER, ...$actions] as $key) {
             $this->connections[$key] = $this->open($key, $config, $guard);
         }
+
         $guard->prepare($this->checkerPdo());
         CreatedRowsJournal::recover($this->checkerPdo(), $journalLocation); // crashed runs
+
         foreach ($actions as $action) {
             $this->connections[$action]->statement(
                 'set session innodb_lock_wait_timeout = ' . max(self::MIN_LOCK_WAIT_SECONDS, $lockWaitSeconds)
             );
         }
+
         $this->assertStatementRollbackOnTimeout();
         $this->guardOtherConnections();
         $this->pauseAtTransactionEnd();
@@ -99,6 +104,7 @@ final class SeparateConnections implements PerActionResources
     {
         return function () use ($seed): mixed {
             $this->journal->deleteAll($this->checkerPdo());
+
             return $seed !== null ? $seed() : null;
         };
     }
@@ -107,11 +113,13 @@ final class SeparateConnections implements PerActionResources
     {
         if ($action !== null && !isset($this->connections[$action])) {
             $known = implode(', ', array_diff(array_keys($this->connections), [self::CHECKER]));
+
             throw new LogicException(
                 "SeparateConnections has no connection for action '{$action}' (it was given: {$known}). "
                 . 'Pass the same action names to SeparateConnections and ConcurrentChecker::check().'
             );
         }
+
         $connections = $this->managerConnections->getValue($this->manager);
         $connections[$this->connection] = $this->connections[$action ?? self::CHECKER];
         $this->managerConnections->setValue($this->manager, $connections);
@@ -123,6 +131,7 @@ final class SeparateConnections implements PerActionResources
             if ($connection->transactionLevel() > 0) {
                 $connection->rollBack(0);
             }
+
             if ($connection->getPdo()->inTransaction()) {
                 $connection->getPdo()->rollBack();
             }
@@ -134,6 +143,7 @@ final class SeparateConnections implements PerActionResources
         if (!$this->active) {
             return;
         }
+
         $this->releaseAfterRun();
         $this->journal->finish($this->checkerPdo());
         $this->active = false;
@@ -141,6 +151,7 @@ final class SeparateConnections implements PerActionResources
         $connections = $this->managerConnections->getValue($this->manager);
         $connections[$this->connection] = $this->original;
         $this->managerConnections->setValue($this->manager, $connections);
+
         foreach (array_keys($this->connections) as $key) {
             $this->manager->purge($this->name($key));
         }
@@ -154,13 +165,17 @@ final class SeparateConnections implements PerActionResources
             $pdo = static fn () => app('db.factory')->createConnector($config)->connect($config);
             $config['name'] = $name;
             $prefix = $config['prefix'] ?? '';
+
             return new PausingMySqlConnection($pdo, $config['database'], $prefix, $config);
         });
+
         $connection = $this->manager->connection($name);
         if (!$connection instanceof PausingMySqlConnection) {
             throw new LogicException("Connection {$name} was already created by someone else.");
         }
+
         $connection->guardWith($guard);
+
         return $connection;
     }
 
@@ -181,11 +196,14 @@ final class SeparateConnections implements PerActionResources
         if (is_array($write) && array_is_list($write)) {
             $write = $write[0] ?? [];
         }
+
         $config = array_merge($config, is_array($write) ? $write : []);
         if (is_array($config['host'] ?? null)) {
             $config['host'] = $config['host'][0];
         }
+
         unset($config['read'], $config['write'], $config['sticky'], $config['name']);
+
         return $config;
     }
 
@@ -195,6 +213,7 @@ final class SeparateConnections implements PerActionResources
         $value = $this->connections[self::CHECKER]->selectOne(
             'select @@innodb_rollback_on_timeout as v'
         );
+
         if ((int) $value->v !== 0) {
             throw new LogicException(
                 'SeparateConnections needs innodb_rollback_on_timeout = OFF (MySQL default).'
@@ -208,6 +227,7 @@ final class SeparateConnections implements PerActionResources
         foreach ($this->managerConnections->getValue($this->manager) as $connection) {
             $this->rejectWritesOn($connection);
         }
+
         Event::listen(ConnectionEstablished::class, function (ConnectionEstablished $event): void {
             $this->rejectWritesOn($event->connection);
         });
@@ -218,6 +238,7 @@ final class SeparateConnections implements PerActionResources
         if ($connection instanceof PausingMySqlConnection) {
             return;
         }
+
         $connection->beforeExecuting(function (string $query) use ($connection): void {
             if ($this->active && WriteStatement::parse($query) !== null) {
                 throw new LogicException(
@@ -240,6 +261,7 @@ final class SeparateConnections implements PerActionResources
             if (!$this->active || !$connection instanceof PausingMySqlConnection) {
                 return;
             }
+
             if ($connection->transactionLevel() === 0) {
                 Pause::here($event instanceof TransactionCommitted ? 'COMMIT' : 'ROLLBACK');
             }

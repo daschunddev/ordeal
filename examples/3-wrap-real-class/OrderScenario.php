@@ -64,6 +64,7 @@ final class OrderScenario
     {
         try {
             $action();
+
             return true;
         } catch (DomainException) {
             return false;

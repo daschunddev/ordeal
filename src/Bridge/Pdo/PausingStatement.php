@@ -19,6 +19,7 @@ final class PausingStatement extends PDOStatement
         SqlPause::beforeQuery();
         $result = parent::execute($params);
         SqlPause::afterQuery($this->queryString, $params ?? []);
+
         return $result;
     }
 }

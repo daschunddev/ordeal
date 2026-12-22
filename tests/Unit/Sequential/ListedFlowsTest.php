@@ -111,8 +111,10 @@ final class ListedFlowsTest extends TestCase
                 if ($order['status'] !== $from) {
                     return false;
                 }
+
                 $order['status'] = $to;
                 $order['charged'] = $charged;
+
                 return true;
             };
 

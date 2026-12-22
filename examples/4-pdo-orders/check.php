@@ -63,6 +63,7 @@ function checkEndpoints(string $endpointsClass, array $rules, callable $observe)
         $fixture = new stdClass();
         $fixture->db = freshDb('new', 0);
         $fixture->api = new $endpointsClass($fixture->db, new SafeRefundService($fixture->db));
+
         return $fixture;
     };
     $call = static fn (string $endpoint) =>
@@ -85,6 +86,7 @@ function checkRefundRace(string $refundClass, array $rules, callable $observe): 
         $fixture = new stdClass();
         $fixture->db = freshDb('paid', 50);
         $fixture->refunds = new $refundClass($fixture->db);
+
         return $fixture;
     };
     $refund = static fn (object $fixture): bool => $fixture->refunds->refund(1);

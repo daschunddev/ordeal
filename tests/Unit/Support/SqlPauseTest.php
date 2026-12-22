@@ -69,6 +69,7 @@ final class SqlPauseTest extends TestCase
             rulesWhenFinished: ['always breaks, to get the trace' => fn () => false],
             observe: fn () => [],
         );
+
         return $result->trace->labels();
     }
 }

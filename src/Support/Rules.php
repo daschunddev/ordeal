@@ -32,10 +32,12 @@ final class Rules
             } catch (Throwable $e) {
                 return "{$name} (threw " . get_class($e) . ": {$e->getMessage()})";
             }
+
             if (!$holds) {
                 return $name;
             }
         }
+
         return null;
     }
 

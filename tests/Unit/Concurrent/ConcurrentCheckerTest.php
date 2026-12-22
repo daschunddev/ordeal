@@ -75,6 +75,7 @@ final class ConcurrentCheckerTest extends TestCase
             if (!$inner->isTerminated()) {
                 throw new RuntimeException('nested fiber was paused');
             }
+
             $counter['n']++;
         });
 
@@ -94,6 +95,7 @@ final class ConcurrentCheckerTest extends TestCase
             rulesWhenFinished: ['each action read its own id' => function (array $state): bool {
                 $ids = $state['ids'];
                 ksort($ids);
+
                 return $ids === [1 => 1, 2 => 2];
             }],
             observe: fn (ArrayObject $db) => $db->getArrayCopy(),
@@ -130,6 +132,183 @@ final class ConcurrentCheckerTest extends TestCase
 
         $this->assertSame(
             'must not deadlock (A, B wait for locks that no running action will release)',
+            $result->brokenRule,
+        );
+    }
+
+    public function test_a_polling_loop_ends_when_another_action_changes_the_state(): void
+    {
+        $result = $this->checkTwice(actions: [
+            'worker' => function (ArrayObject $counter): void {
+                $counter['n']++;
+                Pause::here('first');
+                $counter['n']++;
+            },
+            'poller' => $this->pollUntil(2),
+        ]);
+
+        $this->assertSame(Status::Passed, $result->status);
+    }
+
+    public function test_a_change_made_between_the_look_and_the_sleep_is_not_missed(): void
+    {
+        $result = $this->checkTwice(actions: [
+            'poller' => function (ArrayObject $counter): void {
+                while (true) {
+                    $value = $counter['n'];
+                    Pause::here("read {$value}");
+                    if ($value === 2) {
+                        return;
+                    }
+
+                    Pause::untilChanged('n is 2');
+                }
+            },
+            'worker' => fn (ArrayObject $counter) => $counter['n'] = 2,
+        ]);
+
+        $this->assertSame(Status::Passed, $result->status);
+    }
+
+    public function test_reports_a_poller_that_waits_for_a_change_nobody_makes(): void
+    {
+        $result = $this->checkTwice(actions: ['A' => $this->pollUntil(1), 'B' => $this->pollUntil(1)]);
+
+        $this->assertSame(
+            'must not wait forever (A, B wait for a change that no running action will make)',
+            $result->brokenRule,
+        );
+
+        $this->assertSame(
+            ['A: waits for a change: n is 1', 'B: waits for a change: n is 1'],
+            $result->trace->labels(),
+        );
+    }
+
+    public function test_the_pollers_own_changes_do_not_wake_it_up(): void
+    {
+        $result = $this->checkTwice(actions: ['A' => function (ArrayObject $counter): void {
+            while ($counter['n']++ < 5) {
+                Pause::untilChanged('something');
+            }
+        }]);
+
+        $this->assertStringStartsWith('must not wait forever (A ', (string) $result->brokenRule);
+        $this->assertCount(1, $result->trace);
+    }
+
+    public function test_stops_a_run_that_does_not_end(): void
+    {
+        $result = (new ConcurrentChecker(maxStepsPerRun: 20))->check(
+            prepare: fn () => new ArrayObject(['n' => 0]),
+            actions: ['A' => function (ArrayObject $counter): void {
+                while ($counter['n'] === 0) {
+                    Pause::here('polls');
+                }
+            }],
+            rules: [],
+            rulesWhenFinished: [],
+            observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
+        );
+
+        $this->assertSame(Status::LimitReached, $result->status);
+        $this->assertCount(20, $result->trace);
+        $this->assertStringContainsString('one run did not end after 20 steps', $result->report());
+        $this->assertStringContainsString('20. A: polls', $result->report());
+        $this->assertStringNotContainsString('10. A: polls', $result->report());
+    }
+
+    public function test_a_pause_in_a_finally_block_does_not_hide_the_broken_rule(): void
+    {
+        $result = (new ConcurrentChecker())->check(
+            prepare: fn () => new ArrayObject(['n' => 0]),
+            actions: ['A' => function (ArrayObject $counter): void {
+                try {
+                    $counter['n'] = 1;
+                    Pause::here('set to 1');
+                } finally {
+                    Pause::here('cleaned up');
+                }
+            }],
+            rules: ['stays 0' => fn (array $state) => $state['n'] === 0],
+            rulesWhenFinished: [],
+            observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
+        );
+
+        $this->assertSame('stays 0', $result->brokenRule);
+    }
+
+    public function test_a_wait_in_a_finally_block_does_not_hide_the_broken_rule(): void
+    {
+        $waits = [
+            'lock' => fn () => Pause::blockedByLock('never released'),
+            'change' => fn () => Pause::untilChanged('never made'),
+        ];
+
+        foreach ($waits as $wait) {
+            $result = $this->checkUntilCounted(function (ArrayObject $counter) use ($wait): void {
+                try {
+                    $counter['n'] = 1;
+                    Pause::here('set to 1');
+                } finally {
+                    while (true) { // @phpstan-ignore while.alwaysTrue (the wait ends it)
+                        $wait();
+                    }
+                }
+            });
+
+            $this->assertSame('stays 0', $result->brokenRule);
+        }
+    }
+
+    public function test_an_exception_in_a_finally_block_does_not_hide_the_broken_rule(): void
+    {
+        $result = $this->checkUntilCounted(function (ArrayObject $counter): void {
+            try {
+                $counter['n'] = 1;
+                Pause::here('set to 1');
+            } finally {
+                $this->fail('clean up failed');
+            }
+        });
+
+        $this->assertSame('stays 0', $result->brokenRule);
+    }
+
+    public function test_waiting_inside_one_step_is_rejected(): void
+    {
+        $waits = [
+            fn () => Pause::blockedByLock('n is 1'),
+            fn () => Pause::untilChanged('n is 1'),
+        ];
+
+        foreach ($waits as $wait) {
+            $result = $this->checkTwice(actions: ['A' => fn () => Pause::asOneStep($wait)]);
+
+            $this->assertStringStartsWith(
+                'must not throw (LogicException: ordeal: cannot wait for another action (n is 1)',
+                (string) $result->brokenRule,
+            );
+        }
+    }
+
+    public function test_a_deadlock_is_reported_next_to_a_poller_that_waits(): void
+    {
+        $waitForLock = function (): void {
+            while (true) { // @phpstan-ignore while.alwaysTrue (nobody releases it)
+                Pause::blockedByLock('lock');
+            }
+        };
+
+        $result = $this->checkTwice(actions: [
+            'A' => $waitForLock,
+            'B' => $waitForLock,
+            'poller' => $this->pollUntil(1),
+        ]);
+
+        $this->assertSame(
+            'must not deadlock (A, B wait for locks that no running action will release)'
+            . ' and must not wait forever (poller wait for a change that no running action will make)',
             $result->brokenRule,
         );
     }
@@ -266,6 +445,34 @@ final class ConcurrentCheckerTest extends TestCase
         new ConcurrentChecker(maxRuns: 0);
     }
 
+    public function test_a_step_limit_below_one_is_rejected(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        new ConcurrentChecker(maxStepsPerRun: 0);
+    }
+
+    /** Breaks its rule as soon as the action changes the counter. */
+    private function checkUntilCounted(callable $action): Result
+    {
+        return (new ConcurrentChecker())->check(
+            prepare: fn () => new ArrayObject(['n' => 0]),
+            actions: ['A' => $action],
+            rules: ['stays 0' => fn (array $state) => $state['n'] === 0],
+            rulesWhenFinished: [],
+            observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
+        );
+    }
+
+    private function pollUntil(int $value): callable
+    {
+        return function (ArrayObject $counter) use ($value): void {
+            while ($counter['n'] !== $value) {
+                Pause::untilChanged("n is {$value}");
+            }
+        };
+    }
+
     private function lockedIncrement(string $me): callable
     {
         return function (ArrayObject $db) use ($me): void {
@@ -284,6 +491,7 @@ final class ConcurrentCheckerTest extends TestCase
         while (($db['locks'][$key] ?? $me) !== $me) {
             Pause::blockedByLock("lock {$key}");
         }
+
         $db['locks'] = [$key => $me] + $db['locks'];
     }
 

@@ -38,12 +38,14 @@ final class Prepare
         } elseif ($db->transactionLevel() > $this->baseLevel) {
             $db->rollBack($this->baseLevel);
         }
+
         $db->beginTransaction();
 
         try {
             return $this->seed !== null ? ($this->seed)() : null;
         } catch (Throwable $e) {
             $db->rollBack($this->baseLevel);
+
             throw $e;
         }
     }

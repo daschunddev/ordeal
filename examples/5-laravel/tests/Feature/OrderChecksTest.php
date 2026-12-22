@@ -41,6 +41,7 @@ class OrderChecksTest extends TestCase
             rules: $this->rules(),
             observe: fn (int $orderId) => $this->state($orderId),
         );
+
         $prepare->cleanUp();
 
         $this->assertCheckPasses($result);
@@ -61,6 +62,7 @@ class OrderChecksTest extends TestCase
             rulesWhenFinished: $this->rules(),
             observe: fn (int $orderId) => $this->state($orderId),
         );
+
         $prepare->cleanUp();
 
         $this->assertCheckPasses($result);

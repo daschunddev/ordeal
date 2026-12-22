@@ -34,13 +34,16 @@ final class ScenarioDefinition
         if ($steps === []) {
             throw new LogicException("{$class} has no #[Action] methods.");
         }
+
         if ($rules === []) {
             throw new LogicException("{$class} has no #[Rule] methods.");
         }
+
         $hasObserveMethod = method_exists($scenario, 'observe');
         if ($hasObserveMethod && !(new ReflectionMethod($scenario, 'observe'))->isPublic()) {
             throw new LogicException("{$class}::observe() must be public.");
         }
+
         return new self($steps, new Rules($rules), $hasObserveMethod);
     }
 
@@ -57,17 +60,20 @@ final class ScenarioDefinition
     private static function steps(array $methods): array
     {
         $steps = [];
+
         foreach ($methods as $method) {
             foreach ($method->getAttributes(Action::class) as $attribute) {
                 $arguments = $attribute->newInstance()->args;
                 if ($arguments === []) {
                     $steps[] = ScenarioStep::withoutArgument($method->getName());
                 }
+
                 foreach ($arguments as $argument) {
                     $steps[] = ScenarioStep::withArgument($method->getName(), $argument);
                 }
             }
         }
+
         return $steps;
     }
 
@@ -75,12 +81,14 @@ final class ScenarioDefinition
     private static function rules(array $methods): array
     {
         $rules = [];
+
         foreach ($methods as $method) {
             if ($method->getAttributes(Rule::class) !== []) {
                 $name = $method->getName();
                 $rules[$name] = static fn (object $scenario): mixed => $scenario->$name();
             }
         }
+
         return $rules;
     }
 }

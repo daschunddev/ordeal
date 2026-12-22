@@ -35,8 +35,10 @@ final class SqlPause
         $label = self::label($sql, $bindings);
         if (self::isInsert($sql)) {
             Pause::defer($label);
+
             return;
         }
+
         Pause::here($label);
     }
 
@@ -47,10 +49,13 @@ final class SqlPause
         if (strlen($label) > self::MAX_LABEL_LENGTH) {
             $label = substr($label, 0, self::MAX_LABEL_LENGTH - 3) . '...';
         }
+
         if ($bindings === []) {
             return $label;
         }
+
         $values = array_map(self::describe(...), array_values($bindings));
+
         return $label . ' [' . implode(', ', $values) . ']';
     }
 
@@ -62,6 +67,7 @@ final class SqlPause
     private static function describe(mixed $value): string
     {
         $isPlain = is_scalar($value) || $value === null;
+
         return $isPlain ? var_export($value, true) : get_debug_type($value);
     }
 }

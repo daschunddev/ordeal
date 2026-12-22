@@ -24,6 +24,7 @@ final class Order
         if ($this->status !== 'new') {
             throw new DomainException('Only new orders can be paid');
         }
+
         $this->charged = $this->total;
         $this->status = 'paid';
     }
@@ -33,6 +34,7 @@ final class Order
         if ($this->status !== 'paid') {
             throw new DomainException('Only paid orders can be shipped');
         }
+
         $this->status = 'shipped';
     }
 
@@ -41,6 +43,7 @@ final class Order
         if ($this->status === 'shipped' || $this->status === 'cancelled') {
             throw new DomainException('Too late to cancel');
         }
+
         $this->status = 'cancelled';
         // BUG: if the order was already paid, the customer is never refunded.
     }

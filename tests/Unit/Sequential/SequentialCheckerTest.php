@@ -118,7 +118,9 @@ final class SequentialCheckerTest extends TestCase
                 if ($wallet['balance'] <= 0) {
                     return false;
                 }
+
                 $wallet['balance'] -= $withdraw;
+
                 return true;
             }],
             rules: $rules,

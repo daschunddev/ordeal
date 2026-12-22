@@ -32,6 +32,7 @@ function checkService(string $serviceClass): Ordeal\Results\Result
         $fixture->repo = new FakeWalletRepository([1 => START]);
         $fixture->service = new $serviceClass($fixture->repo);
         $fixture->paidOut = 0;
+
         return $fixture;
     };
 
@@ -40,6 +41,7 @@ function checkService(string $serviceClass): Ordeal\Results\Result
         if ($ok) {
             $fixture->paidOut += AMOUNT;
         }
+
         return $ok;
     };
 

@@ -28,6 +28,16 @@ final class StubConnection extends Connection
                 return true;
             }
 
+            public function rollBack(): bool
+            {
+                return true;
+            }
+
+            public function inTransaction(): bool
+            {
+                return true;
+            }
+
             public function exec(string $sql): int
             {
                 return 0;

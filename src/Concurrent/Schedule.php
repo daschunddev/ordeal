@@ -36,14 +36,17 @@ final class Schedule
         $picked = $this->plannedPicks[$step] ?? 0;
         if ($picked >= $optionCount) {
             $stepNumber = $step + 1;
+
             throw new LogicException(
                 "ordeal: step {$stepNumber} had fewer runnable actions than on an earlier run "
                 . "({$optionCount}, needed more than {$picked}). The code under test is not deterministic: "
                 . 'randomness, clocks, or state kept outside prepare() changed what ran.'
             );
         }
+
         $this->picked[] = $picked;
         $this->optionCounts[] = $optionCount;
+
         return $picked;
     }
 
@@ -55,9 +58,11 @@ final class Schedule
             if ($hasUntriedOption) {
                 $plannedPicks = array_slice($this->picked, 0, $step);
                 $plannedPicks[] = $this->picked[$step] + 1;
+
                 return new self($plannedPicks);
             }
         }
+
         return null;
     }
 }

@@ -30,8 +30,10 @@ final class OrdealAssertionsTest extends TestCase
         } catch (AssertionFailedError $e) {
             $this->assertStringContainsString("FAILED: rule 'balance >= 0'", $e->getMessage());
             $this->assertStringContainsString('withdraw(30)', $e->getMessage());
+
             return;
         }
+
         $this->fail('assertCheckPasses() accepted a failed result.');
     }
 

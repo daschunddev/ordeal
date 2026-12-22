@@ -23,6 +23,7 @@ final class MySqlServer
         $minimum = $isMariaDb ? self::MIN_MARIADB_VERSION : self::MIN_MYSQL_VERSION;
         if (version_compare(self::number($version), $minimum, '<')) {
             $server = $isMariaDb ? 'MariaDB' : 'MySQL';
+
             throw new LogicException(
                 "ordeal separate-connections checks need {$server} {$minimum} or newer (found {$version}): "
                 . 'older servers can reuse auto-increment ids after a restart.'
@@ -41,16 +42,20 @@ final class MySqlServer
         if ($tables === []) {
             return;
         }
+
         $placeholders = implode(', ', array_fill(0, count($tables), '?'));
         $statement = $pdo->prepare(
             'select EVENT_OBJECT_TABLE, TRIGGER_NAME from information_schema.TRIGGERS '
             . "where EVENT_OBJECT_SCHEMA = database() and EVENT_OBJECT_TABLE in ({$placeholders})"
         );
+
         $statement->execute($tables);
         $triggers = [];
+
         foreach ($statement->fetchAll(PDO::FETCH_NUM) as [$table, $trigger]) {
             $triggers[] = "{$trigger} on `{$table}`";
         }
+
         if ($triggers !== []) {
             throw new LogicException(
                 'ordeal: writable tables have triggers (' . implode(', ', $triggers) . '). '
@@ -72,6 +77,7 @@ final class MySqlServer
             . 'where TABLE_SCHEMA = database() and TABLE_NAME = ? '
             . "and EXTRA like '%auto_increment%'"
         );
+
         $statement->execute([$table]);
         $column = $statement->fetchColumn();
         if (!is_string($column)) {
@@ -80,6 +86,7 @@ final class MySqlServer
                 . 'tracked and deleted. Leave it out of the writable tables.'
             );
         }
+
         return $column;
     }
 
@@ -95,6 +102,7 @@ final class MySqlServer
     public static function nextAutoIncrement(PDO $pdo, string $table): ?int
     {
         $next = self::tableColumn($pdo, $table, 'AUTO_INCREMENT');
+
         return $next === null ? null : (int) $next;
     }
 
@@ -105,12 +113,15 @@ final class MySqlServer
         if (stripos($version, 'mariadb') === false) {
             $pdo->exec('set session information_schema_stats_expiry = 0');
         }
+
         $statement = $pdo->prepare(
             "select {$column} from information_schema.TABLES "
             . 'where TABLE_SCHEMA = database() and TABLE_NAME = ?'
         );
+
         $statement->execute([$table]);
         $value = $statement->fetchColumn();
+
         return $value === false || $value === null ? null : (string) $value;
     }
 
@@ -121,6 +132,7 @@ final class MySqlServer
     private static function number(string $version): string
     {
         $version = (string) preg_replace('/^5\.5\.5-/', '', $version);
+
         return preg_match('/^\d+\.\d+\.\d+/', $version, $m) === 1 ? $m[0] : '0';
     }
 }

@@ -19,6 +19,7 @@ final class SafeRefundService implements Refunds
             "UPDATE orders SET status = 'refunded', refunded = charged
              WHERE id = ? AND status IN ('paid', 'shipped')"
         );
+
         $claim->execute([$orderId]);
         if ($claim->rowCount() !== 1) {
             return false;

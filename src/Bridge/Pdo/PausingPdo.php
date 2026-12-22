@@ -42,6 +42,7 @@ final class PausingPdo extends PDO
             $action->beginAtomic();
             $this->oneStepStarted[$action] = true;
         }
+
         return $result;
     }
 
@@ -52,6 +53,7 @@ final class PausingPdo extends PDO
         if ($wasOneStep) {
             Pause::here('COMMIT');
         }
+
         return $result;
     }
 
@@ -62,6 +64,7 @@ final class PausingPdo extends PDO
         if ($wasOneStep) {
             Pause::here('ROLLBACK');
         }
+
         return $result;
     }
 
@@ -70,6 +73,7 @@ final class PausingPdo extends PDO
         SqlPause::beforeQuery();
         $result = parent::exec($statement);
         SqlPause::afterQuery($statement);
+
         return $result;
     }
 
@@ -80,6 +84,7 @@ final class PausingPdo extends PDO
             ? parent::query($query)
             : parent::query($query, $fetchMode, ...$fetchModeArgs);
         SqlPause::afterQuery($query);
+
         return $result;
     }
 
@@ -93,8 +98,10 @@ final class PausingPdo extends PDO
         if ($action === null || !isset($this->oneStepStarted[$action])) {
             return false;
         }
+
         unset($this->oneStepStarted[$action]);
         $action->endAtomic();
+
         return true;
     }
 }

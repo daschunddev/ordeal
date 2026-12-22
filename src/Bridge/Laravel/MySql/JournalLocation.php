@@ -36,6 +36,7 @@ final class JournalLocation
     {
         $directory = $this->directory ?? sys_get_temp_dir();
         $databaseKey = sha1("{$this->host}/{$this->database}");
+
         return "{$directory}/" . self::PREFIX . "{$databaseKey}-{$suffix}.json";
     }
 }

@@ -16,6 +16,7 @@ final class PauseTest extends TestCase
         Pause::defer('deferred outside any fiber');
         Pause::flush();
         Pause::blockedByLock('lock outside any fiber');
+        Pause::untilChanged('change outside any fiber');
 
         $this->assertFalse(Pause::isInsideCheck());
         $this->assertSame('ran', Pause::asOneStep(fn () => 'ran'));
@@ -27,8 +28,10 @@ final class PauseTest extends TestCase
             Pause::here('event loop work');
             Pause::defer('deferred');
             Pause::flush();
+
             return 'done';
         });
+
         $fiber->start();
 
         $this->assertTrue($fiber->isTerminated());

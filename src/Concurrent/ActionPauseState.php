@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ordeal\Concurrent;
 
 use Fiber;
+use LogicException;
 use WeakMap;
 
 /**
@@ -16,27 +17,31 @@ use WeakMap;
  */
 final class ActionPauseState
 {
+    /** @var WeakMap<Fiber, self>|null */
     private static ?WeakMap $byFiber = null;
 
     private ?string $deferredPause = null;
 
     private bool $isAtomic = false;
 
-    public static function register(Fiber $fiber): void
+    private bool $isAbandoned = false;
+
+    public static function register(Fiber $fiber): self
     {
         self::$byFiber ??= new WeakMap();
-        self::$byFiber[$fiber] = new self();
+
+        return self::$byFiber[$fiber] = new self();
     }
 
     public static function current(): ?self
     {
         $fiber = Fiber::getCurrent();
-        return $fiber === null ? null : self::of($fiber);
-    }
 
-    public static function of(Fiber $fiber): ?self
-    {
-        return self::$byFiber === null ? null : (self::$byFiber[$fiber] ?? null);
+        if ($fiber === null || self::$byFiber === null) {
+            return null;
+        }
+
+        return self::$byFiber[$fiber] ?? null;
     }
 
     public function deferPause(string $label): void
@@ -48,6 +53,7 @@ final class ActionPauseState
     {
         $label = $this->deferredPause;
         $this->deferredPause = null;
+
         return $label;
     }
 
@@ -66,5 +72,31 @@ final class ActionPauseState
     public function isAtomic(): bool
     {
         return $this->isAtomic;
+    }
+
+    /** The run is over. Only the action's finally blocks still run. */
+    public function abandon(): void
+    {
+        $this->isAbandoned = true;
+    }
+
+    public function canPause(): bool
+    {
+        return !$this->isAtomic && !$this->isAbandoned;
+    }
+
+    /** Unlike a pause, a wait cannot be skipped: the caller's loop would never end. */
+    public function assertCanWait(string $label): void
+    {
+        if ($this->isAbandoned) {
+            throw new AbandonedAction("The run ended before: {$label}");
+        }
+
+        if ($this->isAtomic) {
+            throw new LogicException(
+                "ordeal: cannot wait for another action ({$label}) inside Pause::asOneStep() "
+                . 'or a transaction on a shared connection, as no other action can run there.'
+            );
+        }
     }
 }

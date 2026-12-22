@@ -22,7 +22,9 @@ final class CounterScenario
         if ($this->count >= $this->limit) {
             return false;
         }
+
         $this->count++;
+
         return true;
     }
 

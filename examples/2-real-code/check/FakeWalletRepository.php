@@ -22,6 +22,7 @@ final class FakeWalletRepository implements WalletRepository
     {
         $balance = $this->balances[$walletId];
         Pause::here("read balance {$balance}");
+
         return $balance;
     }
 
@@ -37,7 +38,9 @@ final class FakeWalletRepository implements WalletRepository
         if ($ok) {                                      // no Pause::here() in between
             $this->balances[$walletId] -= $amount;
         }
+
         Pause::here($ok ? "atomic withdraw ok" : "atomic withdraw refused");
+
         return $ok;
     }
 

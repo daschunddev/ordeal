@@ -45,10 +45,12 @@ final class InMemorySearch
         if ($brokenRule !== null) {
             return Result::failedAtStart($brokenRule, $this->initialState, self::EXPLORED_IN);
         }
+
         $this->reach(serialize($this->start), Trace::empty());
 
         while (!$this->toExplore->isEmpty()) {
             [$serialized, $trace] = $this->toExplore->dequeue();
+
             foreach ($this->scenario->steps as $step) {
                 $result = $this->take($step, $serialized, $trace);
                 if ($result !== null) {
@@ -56,6 +58,7 @@ final class InMemorySearch
                 }
             }
         }
+
         return Result::passed(count($this->reached), self::EXPLORED_IN);
     }
 
@@ -63,31 +66,41 @@ final class InMemorySearch
     private function take(ScenarioStep $step, string $fromSerialized, Trace $fromTrace): ?Result
     {
         $scenario = unserialize($fromSerialized);
+
         try {
             $outcome = $step->applyTo($scenario);
         } catch (Throwable $e) {
             $label = Rules::stepThatThrew($step->label, $e);
             $state = $this->scenario->observe($scenario);
+
             return $this->failed(Rules::brokenByThrowing($e), $fromTrace->then($label, $state));
-        }
-        if ($outcome === false) {
-            return null; // refused in this state
         }
 
         $serialized = serialize($scenario);
-        if (isset($this->reached[$serialized])) {
+        $isRefused = $outcome === false;
+
+        if ($isRefused || isset($this->reached[$serialized])) {
             return null;
         }
+
         $trace = $fromTrace->then($step->label, $this->scenario->observe($scenario));
         $this->reach($serialized, $trace);
 
+        return $this->checkReached($scenario, $trace);
+    }
+
+    private function checkReached(object $scenario, Trace $trace): ?Result
+    {
         $brokenRule = $this->scenario->rules->firstBroken($scenario);
+
         if ($brokenRule !== null) {
             return $this->failed($brokenRule, $trace);
         }
+
         if (count($this->reached) >= $this->maxStates) {
             return Result::limitReached(count($this->reached), self::EXPLORED_IN);
         }
+
         return null;
     }
 
@@ -100,6 +113,7 @@ final class InMemorySearch
     private function failed(string $rule, Trace $trace): Result
     {
         $explored = count($this->reached);
+
         return Result::failed($rule, $trace, $this->initialState, $explored, self::EXPLORED_IN);
     }
 }

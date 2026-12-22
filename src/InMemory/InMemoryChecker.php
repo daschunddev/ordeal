@@ -27,6 +27,7 @@ final class InMemoryChecker
     {
         $start = is_string($scenario) ? new $scenario() : $scenario;
         $search = new InMemorySearch($start, ScenarioDefinition::of($start), $this->maxStates);
+
         return $search->run();
     }
 }

@@ -20,6 +20,7 @@ final class PdoWalletRepository implements WalletRepository
     {
         $st = $this->pdo->prepare('SELECT balance FROM wallets WHERE id = ?');
         $st->execute([$walletId]);
+
         return (int) $st->fetchColumn();
     }
 
@@ -32,6 +33,7 @@ final class PdoWalletRepository implements WalletRepository
     {
         $st = $this->pdo->prepare('UPDATE wallets SET balance = balance - :a WHERE id = :id AND balance >= :a');
         $st->execute(['a' => $amount, 'id' => $walletId]);
+
         return $st->rowCount() === 1;
     }
 }

@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Ordeal\Sequential;
 
-use Closure;
 use Ordeal\Results\ExploredIn;
 use Ordeal\Results\Result;
 use Ordeal\Results\Trace;
 use Ordeal\Support\Rules;
+use Ordeal\Support\Scenario;
 use Throwable;
 
 /**
@@ -29,21 +29,17 @@ final class SequentialSearch
     /** @var array<string, mixed> */
     private array $initialState = [];
 
-    /** @param array<string, callable(mixed): mixed> $actions */
     public function __construct(
-        private readonly Closure $prepare,
-        private readonly array $actions,
-        private readonly Rules $rules,
-        private readonly Closure $observe,
+        private readonly Scenario $scenario,
         private readonly int $maxRuns,
     ) {
     }
 
     public function run(int $maxSteps): Result
     {
-        $this->initialState = ($this->observe)($this->prepareAndRun([]));
+        $this->initialState = $this->scenario->observe($this->scenario->prepare());
+        $brokenRule = $this->scenario->rules->firstBroken($this->initialState);
 
-        $brokenRule = $this->rules->firstBroken($this->initialState);
         if ($brokenRule !== null) {
             return Result::failedAtStart($brokenRule, $this->initialState, self::EXPLORED_IN);
         }
@@ -51,10 +47,12 @@ final class SequentialSearch
         for ($steps = 1; $steps <= $maxSteps; $steps++) {
             $this->explored = [$this->key($this->initialState) => $steps];
             $result = $this->explore([], Trace::empty(), $steps);
+
             if ($result !== null) {
                 return $result;
             }
         }
+
         return Result::passed($this->runs, self::EXPLORED_IN);
     }
 
@@ -65,41 +63,52 @@ final class SequentialSearch
      */
     private function explore(array $taken, Trace $trace, int $stepsLeft): ?Result
     {
-        foreach ($this->actions as $name => $action) {
+        foreach (array_keys($this->scenario->actions) as $name) {
             if ($this->runs >= $this->maxRuns) {
                 return Result::limitReached($this->runs, self::EXPLORED_IN);
             }
-            $this->runs++;
 
-            $fixture = $this->prepareAndRun($taken);
-            try {
-                $outcome = $action($fixture);
-            } catch (Throwable $e) {
-                $label = Rules::stepThatThrew($name, $e);
-                $state = ($this->observe)($fixture);
-                return $this->failed(Rules::brokenByThrowing($e), $trace->then($label, $state));
-            }
-            if ($outcome === false) {
-                continue; // refused in this state
-            }
+            $result = $this->tryAction($name, $taken, $trace, $stepsLeft);
 
-            $state = ($this->observe)($fixture);
-            $nextTrace = $trace->then($name, $state);
-            $brokenRule = $this->rules->firstBroken($state);
-            if ($brokenRule !== null) {
-                return $this->failed($brokenRule, $nextTrace);
-            }
-
-            $isWorthExploring = $stepsLeft > 1 && $this->isNew($state, $stepsLeft - 1);
-            if (!$isWorthExploring) {
-                continue;
-            }
-            $result = $this->explore([...$taken, $name], $nextTrace, $stepsLeft - 1);
             if ($result !== null) {
                 return $result;
             }
         }
+
         return null;
+    }
+
+    /** @param list<string> $taken */
+    private function tryAction(string $name, array $taken, Trace $trace, int $stepsLeft): ?Result
+    {
+        $this->runs++;
+        $fixture = $this->prepareAndRun($taken);
+
+        try {
+            $outcome = $this->scenario->run($name, $fixture);
+        } catch (Throwable $e) {
+            $trace = $trace->then(Rules::stepThatThrew($name, $e), $this->scenario->observe($fixture));
+
+            return $this->failed(Rules::brokenByThrowing($e), $trace);
+        }
+
+        if ($outcome === false) {
+            return null; // refused in this state
+        }
+
+        $state = $this->scenario->observe($fixture);
+        $trace = $trace->then($name, $state);
+        $brokenRule = $this->scenario->rules->firstBroken($state);
+
+        if ($brokenRule !== null) {
+            return $this->failed($brokenRule, $trace);
+        }
+
+        $isWorthExploring = $stepsLeft > 1 && $this->isNew($state, $stepsLeft - 1);
+
+        return $isWorthExploring
+            ? $this->explore([...$taken, $name], $trace, $stepsLeft - 1)
+            : null;
     }
 
     /**
@@ -109,10 +118,12 @@ final class SequentialSearch
      */
     private function prepareAndRun(array $taken): mixed
     {
-        $fixture = ($this->prepare)();
+        $fixture = $this->scenario->prepare();
+
         foreach ($taken as $name) {
-            ($this->actions[$name])($fixture);
+            $this->scenario->run($name, $fixture);
         }
+
         return $fixture;
     }
 
@@ -126,7 +137,9 @@ final class SequentialSearch
         if (($this->explored[$key] ?? -1) >= $stepsLeft) {
             return false;
         }
+
         $this->explored[$key] = $stepsLeft;
+
         return true;
     }
 

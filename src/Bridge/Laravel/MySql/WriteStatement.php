@@ -38,9 +38,11 @@ final class WriteStatement
         if (preg_match('/;\s*\S/', self::withoutQuotedText($sql)) === 1) {
             throw new LogicException("ordeal checks one statement at a time: {$sql}");
         }
+
         if (preg_match(self::READ_ONLY, $sql) === 1 || self::isReadOnlyWith($sql)) {
             return null;
         }
+
         return self::insert($sql) ?? self::update($sql) ?? self::delete($sql)
             ?? throw new LogicException("ordeal cannot tell what this statement writes: {$sql}");
     }
@@ -50,11 +52,13 @@ final class WriteStatement
         if ($this->kind === WriteKind::Insert) {
             throw new LogicException('An INSERT touches no existing rows.');
         }
+
         $bindings = array_values($bindings);
         $kept = array_merge(
             array_slice($bindings, 0, $this->joinBindingCount),
             array_slice($bindings, $this->joinBindingCount + $this->setBindingCount),
         );
+
         $sql = "select `{$this->targetName}`.`{$idColumn}` from {$this->tablesWithJoins}"
             . ($this->whereTail !== '' ? " {$this->whereTail}" : '')
             . " for update of `{$this->targetName}`";
@@ -66,17 +70,20 @@ final class WriteStatement
         if (preg_match('/^replace\b/i', $sql) === 1) {
             throw new LogicException("ordeal does not support REPLACE (it deletes rows): {$sql}");
         }
+
         $columns = '\s*(?:\([^)]*\))?\s*';
         $pattern = '/^insert (?:ignore )?into ' . self::NAME . $columns . '(values?\b.*)?$/i';
         if (preg_match($pattern, self::withoutQuotedText($sql), $m) !== 1) {
             return null;
         }
+
         $values = $m[2] ?? '';
         if ($values === '' || preg_match('/\bon duplicate key update\b/i', $values) === 1) {
             throw new LogicException(
                 "ordeal supports only INSERT ... VALUES (no SELECT, no ON DUPLICATE KEY): {$sql}"
             );
         }
+
         return new self(WriteKind::Insert, $m[1], rows: self::countRows($values));
     }
 
@@ -92,11 +99,13 @@ final class WriteStatement
         if (preg_match('/^with\b/i', $sql) !== 1) {
             return false;
         }
+
         $outermost = (string) preg_replace(
             ['/`[^`]*`/', '/(\((?:[^()]++|(?1))*+\))/'],
             ' ',
             self::withoutQuotedText($sql),
         );
+
         return preg_match('/\b(select|insert|update|delete|replace)\b/i', $outermost, $m) === 1
             && strtolower($m[1]) === 'select';
     }
@@ -116,9 +125,11 @@ final class WriteStatement
         if (preg_match('/^update (.+?) set (.*)$/is', $sql, $m) !== 1) {
             return null;
         }
+
         $from = $m[1];
         [$set, $where] = self::splitWhere($m[2]);
         [$table, $target] = self::firstTable($from, $sql);
+
         return new self(
             WriteKind::Update,
             $table,
@@ -139,8 +150,10 @@ final class WriteStatement
         if (preg_match('/^delete (?:' . self::NAME . ' )?from (.+)$/is', $sql, $m) !== 1) {
             return null;
         }
+
         [$from, $where] = self::splitWhere($m[2]);
         [$table, $target] = self::firstTable($from, $sql);
+
         return new self(
             WriteKind::Delete,
             $table,
@@ -156,7 +169,9 @@ final class WriteStatement
         if (preg_match('/^' . self::NAME . '(?: (?:as )?`?(\w+)`?)?/i', $from, $m) !== 1) {
             throw new LogicException("ordeal cannot tell which table this writes: {$sql}");
         }
+
         $alias = $m[2] ?? '';
+
         return [$m[1], $alias !== '' && !self::isKeyword($alias) ? $alias : $m[1]];
     }
 
@@ -166,12 +181,14 @@ final class WriteStatement
         if (preg_match('/^(.*?) ((?:where|order by|limit)\b.*)$/is', $sql, $m) !== 1) {
             return [$sql, ''];
         }
+
         return [$m[1], $m[2]];
     }
 
     private static function isKeyword(string $word): bool
     {
         $keywords = ['inner', 'left', 'right', 'cross', 'join', 'straight_join', 'where', 'set'];
+
         return in_array(strtolower($word), $keywords, true);
     }
 }

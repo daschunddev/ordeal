@@ -24,6 +24,7 @@ final class ThrowingRuleScenario
         if ($this->count > 1) {
             throw new LogicException('cannot check');
         }
+
         return true;
     }
 }

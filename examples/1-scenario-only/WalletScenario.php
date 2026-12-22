@@ -26,7 +26,9 @@ final class WalletScenario
         if ($this->step[$who] !== 'check') {
             return false;
         }
+
         $this->step[$who] = $this->balance >= 80 ? 'pay' : 'rejected';
+
         return true;
     }
 
@@ -36,8 +38,10 @@ final class WalletScenario
         if ($this->step[$who] !== 'pay') {
             return false;
         }
+
         $this->balance -= 80;
         $this->step[$who] = 'done';
+
         return true;
     }
 

@@ -4,17 +4,18 @@ declare(strict_types=1);
 
 namespace Ordeal\Concurrent;
 
-use Fiber;
 use Ordeal\Contracts\PerActionResources;
 
 /**
+ * Holds the actions of one run and lets them affect each other: a step may release a
+ * lock or make a change that others wait for.
+ *
  * @internal
  */
 final class RunningActions
 {
-    private array $fibers = [];
-
-    private array $blocked = [];
+    /** @var array<string, RunningAction> */
+    private array $actions = [];
 
     /** @param array<string, callable(mixed): mixed> $actions */
     public function __construct(
@@ -23,50 +24,81 @@ final class RunningActions
         private readonly ?PerActionResources $resources,
     ) {
         foreach ($actions as $name => $action) {
-            $fiber = new Fiber(static fn () => $action($fixture));
-            ActionPauseState::register($fiber);
-            $this->fibers[$name] = $fiber;
+            $this->actions[$name] = new RunningAction(static fn () => $action($fixture));
         }
     }
 
-    public function unfinished(): array
+    public function areAllFinished(): bool
     {
-        $isUnfinished = static fn (Fiber $fiber): bool => !$fiber->isTerminated();
-        return array_keys(array_filter($this->fibers, $isUnfinished));
+        return $this->namesWhere(static fn (RunningAction $action) => !$action->isFinished()) === [];
     }
 
+    /** @return list<string> */
     public function runnable(): array
     {
-        return array_values(array_diff($this->unfinished(), array_keys($this->blocked)));
+        return $this->namesWhere(static fn (RunningAction $action) => $action->canRun());
+    }
+
+    /** @return list<string> */
+    public function blockedOnLock(): array
+    {
+        return $this->namesWhere(static fn (RunningAction $action) => $action->isBlockedOnLock());
+    }
+
+    /** @return list<string> */
+    public function waitingForChange(): array
+    {
+        return $this->namesWhere(static fn (RunningAction $action) => $action->isWaitingForChange());
     }
 
     public function advance(string $name): ActionStep
     {
-        $step = $this->resume($name);
-        if ($step->isBlockedOnLock) {
-            $this->blocked[$name] = true;
-        } else {
-            $this->blocked = []; // this action moved on: it may have released a lock
-        }
-        return $step;
-    }
-
-    private function resume(string $name): ActionStep
-    {
-        $fiber = $this->fibers[$name];
         $this->resources?->useFor($name);
+
         try {
-            $suspendedWith = $fiber->isStarted() ? $fiber->resume() : $fiber->start();
+            $step = $this->actions[$name]->advance();
         } finally {
             $this->resources?->useFor(null);
         }
 
-        if ($fiber->isTerminated()) {
-            $finished = 'finished, returned ' . var_export($fiber->getReturn(), true);
-            $deferredPause = ActionPauseState::of($fiber)?->takeDeferredPause();
-            return ActionStep::ran($deferredPause !== null ? "{$deferredPause}; {$finished}" : $finished);
+        if ($step->kind !== StepKind::BlockedOnLock) {
+            $this->retryLocks();
         }
-        // Pause suspends with an ActionStep; code that calls Fiber::suspend() itself may not.
-        return $suspendedWith instanceof ActionStep ? $suspendedWith : ActionStep::ran('paused');
+
+        return $step;
+    }
+
+    /** Wakes up the other actions that wait for a change. */
+    public function stateChangedBy(string $name): void
+    {
+        foreach ($this->actions as $otherName => $action) {
+            if ($otherName !== $name) {
+                $action->noticeChange();
+            }
+        }
+    }
+
+    /** Ends the actions that did not finish. Call it when the run is over. */
+    public function abandon(): void
+    {
+        foreach ($this->actions as $action) {
+            $action->abandon();
+        }
+    }
+
+    private function retryLocks(): void
+    {
+        foreach ($this->actions as $action) {
+            $action->retryLock();
+        }
+    }
+
+    /**
+     * @param callable(RunningAction): bool $matches
+     * @return list<string>
+     */
+    private function namesWhere(callable $matches): array
+    {
+        return array_keys(array_filter($this->actions, $matches));
     }
 }

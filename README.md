@@ -118,20 +118,23 @@ class OrderTest extends TestCase
         $call = fn (string $action) => fn (int $id) =>
             Endpoint::happened($this->postJson("/orders/{$id}/{$action}"));
 
-        $result = Ordeal::sequential(maxSteps: 4)->check(
-            prepare: $prepare,
-            actions: [
-                'pay' => $call('pay'),
-                'ship' => $call('ship'),
-                'cancel' => $call('cancel'),
-            ],
-            rules: [
-                'cancelled orders keep no money' => fn (array $state) =>
-                    $state['status'] !== 'cancelled' || $state['charged'] === $state['refunded'],
-            ],
-            observe: fn (int $id) => Order::findOrFail($id)->only(['status', 'charged', 'refunded']),
-        );
-        $prepare->cleanUp();
+        try {
+            $result = Ordeal::sequential(maxSteps: 4)->check(
+                prepare: $prepare,
+                actions: [
+                    'pay' => $call('pay'),
+                    'ship' => $call('ship'),
+                    'cancel' => $call('cancel'),
+                ],
+                rules: [
+                    'cancelled orders keep no money' => fn (array $state) =>
+                        $state['status'] !== 'cancelled' || $state['charged'] === $state['refunded'],
+                ],
+                observe: fn (int $id) => Order::findOrFail($id)->only(['status', 'charged', 'refunded']),
+            );
+        } finally {
+            $prepare->cleanUp(); // rolls back the last run
+        }
 
         $this->assertCheckPasses($result); // on failure, the message is the full trace
     }
@@ -160,8 +163,37 @@ done. Outside a database, mark where another action may run with `Pause`:
 | `Pause::here('label')` | Lets another action run here |
 | `Pause::asOneStep(fn () => ...)` | Runs the callback without pausing inside it |
 | `Pause::blockedByLock('label')` | Lets other actions run until a lock may be free; call it in a retry loop |
+| `Pause::untilChanged('label')` | Replaces the sleep in a polling loop: waits until another action changes the state |
 
-These do nothing outside a check (`asOneStep()` just runs the callback).
+These do nothing outside a check (`asOneStep()` just runs the callback). The last two
+throw inside `asOneStep()` or a transaction on a shared connection, where no other
+action can run.
+
+To check a loop like `while (!$this->isMyTurn()) { usleep(1000); }` without editing
+it, define `usleep()` in the namespace of the class that calls it. PHP finds yours
+first:
+
+```php
+namespace App\Jobs;
+
+function usleep(int $microseconds): void
+{
+    \Ordeal\Concurrent\Pause::untilChanged('my turn');
+}
+```
+
+`observe` must return whatever the loop looks at. A change it does not show cannot
+wake the loop, and the check then reports `must not wait forever`.
+
+### Limits
+
+| Option | Default | When it is reached |
+|---|---|---|
+| `maxRuns` | 100,000 | Too many interleavings: use fewer actions or pause points |
+| `maxStepsPerRun` | 10,000 | One interleaving did not end: usually a loop that polls with `Pause::here()` |
+
+Both are arguments of `Ordeal::concurrent()`. The result is then `LIMIT REACHED`,
+which `assertCheckPasses()` treats as a failure.
 
 ### Objects in memory
 
@@ -219,6 +251,54 @@ The classes are in `Ordeal\Bridge\Pdo` and `Ordeal\Bridge\Laravel`.
 With a shared connection, a pass does not cover races *inside* transactions. Use
 separate connections for those.
 
+### Choosing the pause points
+
+A request that runs many queries has too many interleavings. `pauseOnlyAfter()` keeps
+only the pauses you need. It receives the SQL and its bindings, or `COMMIT` or
+`ROLLBACK`:
+
+```php
+SharedConnection::enable()->pauseOnlyAfter(
+    fn (string $sql, array $bindings) =>
+        str_starts_with($sql, 'select') && str_contains($sql, '`wallets`'),
+);
+```
+
+`SharedConnection::enable()->pauseInsideTransactions()` also pauses inside
+transactions, so you can look for those races on a database that is rolled back. It is
+less exact than separate connections: the actions see each other's uncommitted writes,
+row locks do not block, and a rollback can undo another action's writes. Confirm what
+it finds, and leave `for update` queries out of `pauseOnlyAfter()`, as in production the
+other action would wait.
+
+### Laravel cache and locks
+
+`InMemoryCache::replace()` swaps a cache store for an empty one in memory. Every
+operation is a pause point, and `Cache::lock()` makes the other actions wait. Call it
+in `prepare`, so each run starts with an empty cache:
+
+```php
+use Ordeal\Bridge\Laravel\InMemoryCache;
+
+$prepare = Prepare::rolledBack(function () {
+    InMemoryCache::replace(); // or replace('redis') for a named store
+
+    return Order::factory()->create()->id;
+});
+```
+
+`pauseOnlyAfter()` works here too. It receives the operation as the trace shows it. When all
+the code under test uses the same lock, pausing only when it is released is enough,
+and leaves far fewer interleavings:
+
+```php
+InMemoryCache::replace()->pauseOnlyAfter(
+    fn (string $operation) => str_starts_with($operation, 'cache unlock'),
+);
+```
+
+Locks do not time out: one that is never released is reported as a deadlock.
+
 > [!WARNING]
 > `SeparateConnections` **commits real data**. It limits writes to rows the check
 > created and deletes them afterwards, but it is not yet covered by automated tests
@@ -251,7 +331,8 @@ chose yourself.
 - The code must behave the same on every run, so fake clocks, randomness and external calls.
 - `observe` must return everything the rules depend on.
 - Concurrent actions switch only at pause points and queries.
-- Caches, queues and files are not reset between runs unless `prepare` does it.
+- Caches, queues and files are not reset between runs unless `prepare` does it. For
+  the Laravel cache, use `InMemoryCache`.
 
 ## Examples
 

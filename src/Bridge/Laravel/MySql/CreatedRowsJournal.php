@@ -38,6 +38,7 @@ final class CreatedRowsJournal
         if ($handle === false || !flock($handle, LOCK_EX)) {
             throw new LogicException("ordeal could not create and lock its journal file {$file}.");
         }
+
         return new self($file, $handle);
     }
 
@@ -45,23 +46,27 @@ final class CreatedRowsJournal
     public static function leftovers(JournalLocation $location): array
     {
         $journals = [];
+
         foreach ($location->existingFiles() as $file) {
             $journal = self::claim($file);
             if ($journal !== null) {
                 $journals[] = $journal;
             }
         }
+
         return $journals;
     }
 
     public static function recover(PDO $pdo, JournalLocation $location): int
     {
         $deleted = 0;
+
         foreach (self::leftovers($location) as $journal) {
             $journal->forgetReusedTables($pdo);
             $deleted += count($journal->rows);
             $journal->finish($pdo);
         }
+
         return $deleted;
     }
 
@@ -76,9 +81,11 @@ final class CreatedRowsJournal
         if (!isset($this->tables[$table])) {
             throw new LogicException("ordeal: journal does not track table `{$table}`.");
         }
+
         foreach ($ids as $id) {
             $this->rows[] = new JournalRow($table, $id);
         }
+
         $this->save();
     }
 
@@ -89,6 +96,7 @@ final class CreatedRowsJournal
                 return true;
             }
         }
+
         return false;
     }
 
@@ -100,6 +108,7 @@ final class CreatedRowsJournal
             $delete = $pdo->prepare("delete from `{$row->table}` where `{$idColumn}` = ?");
             $delete->execute([$row->id]);
         }
+
         $this->rows = [];
         $this->save();
     }
@@ -124,10 +133,13 @@ final class CreatedRowsJournal
         if ($handle === false) {
             return null; // finished and deleted meanwhile
         }
+
         if (!flock($handle, LOCK_EX | LOCK_NB)) {
             fclose($handle); // a running check holds it
+
             return null;
         }
+
         $saved = json_decode((string) stream_get_contents($handle), true);
         if (!is_array($saved)) {
             // Empty: finished (emptied, then deleted), or a run that has not written yet.
@@ -135,12 +147,16 @@ final class CreatedRowsJournal
             if ($isOld) {
                 unlink($file);
             }
+
             fclose($handle);
+
             return null;
         }
+
         $journal = new self($file, $handle);
         $journal->tables = array_map(TrackedTable::fromArray(...), $saved['tables'] ?? []);
         $journal->rows = array_map(JournalRow::fromArray(...), $saved['rows'] ?? []);
+
         return $journal;
     }
 
@@ -171,6 +187,7 @@ final class CreatedRowsJournal
             array_filter($this->rows, static fn (JournalRow $row): bool => $row->table === $table),
             'id',
         );
+
         return $ids === [] ? 0 : max($ids);
     }
 
@@ -183,8 +200,10 @@ final class CreatedRowsJournal
                 'tables' => array_map(static fn (TrackedTable $t) => $t->toArray(), $this->tables),
                 'rows' => array_map(static fn (JournalRow $row) => $row->toArray(), $this->rows),
             ];
+
             fwrite($this->handle, (string) json_encode($saved));
         }
+
         fflush($this->handle);
     }
 
@@ -193,11 +212,13 @@ final class CreatedRowsJournal
         if (!is_resource($this->handle)) {
             return;
         }
+
         // Emptied before unlinking: a run that opened the file meanwhile reads nothing.
         ftruncate($this->handle, 0);
         if (is_file($this->file)) {
             unlink($this->file);
         }
+
         fclose($this->handle);
     }
 }

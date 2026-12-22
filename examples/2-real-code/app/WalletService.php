@@ -20,7 +20,9 @@ final class WalletService
         if ($balance < $amount) {
             return false;
         }
+
         $this->repo->setBalance($walletId, $balance - $amount);
+
         return true;
     }
 }

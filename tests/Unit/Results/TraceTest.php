@@ -36,6 +36,7 @@ final class TraceTest extends TestCase
         $trace = Trace::empty()->then('pay', [])->then('ship', []);
 
         $labels = [];
+
         foreach ($trace as $number => $step) {
             $labels[$number] = $step->label;
         }

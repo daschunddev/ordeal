@@ -9,7 +9,7 @@ use Ordeal\Contracts\PerActionResources;
 use Ordeal\InMemory\InMemoryChecker;
 use Ordeal\Sequential\SequentialChecker;
 
-
+/** Starts a check. */
 final class Ordeal
 {
     /** Checks every reachable state of a class with #[Action] and #[Rule] methods. */
@@ -30,7 +30,8 @@ final class Ordeal
     public static function concurrent(
         int $maxRuns = ConcurrentChecker::DEFAULT_MAX_RUNS,
         ?PerActionResources $resources = null,
+        int $maxStepsPerRun = ConcurrentChecker::DEFAULT_MAX_STEPS_PER_RUN,
     ): ConcurrentChecker {
-        return new ConcurrentChecker($maxRuns, $resources);
+        return new ConcurrentChecker($maxRuns, $resources, $maxStepsPerRun);
     }
 }

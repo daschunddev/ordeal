@@ -37,6 +37,7 @@ final class SharedConnectionTest extends TestCase
                 return $this->db;
             }
         });
+
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication($app);
         SharedConnection::enable();
@@ -80,6 +81,62 @@ final class SharedConnectionTest extends TestCase
         $this->assertSame(['A: whole block', 'A: finished, returned NULL'], $steps);
     }
 
+    public function test_pauses_only_where_asked(): void
+    {
+        SharedConnection::enable()->pauseOnlyAfter(
+            fn (string $sql, array $bindings) => $bindings === [2],
+        );
+
+        $steps = $this->steps(function (): void {
+            $this->db->select('select ?', [1]);
+            $this->db->select('select ?', [2]);
+            $this->db->transaction(fn () => $this->db->select('select ?', [2]));
+        });
+
+        $this->assertSame(['A: select ? [2]', 'A: finished, returned NULL'], $steps);
+    }
+
+    public function test_can_pause_inside_a_transaction(): void
+    {
+        SharedConnection::enable()->pauseInsideTransactions();
+
+        $levelsAtPause = [];
+        $steps = $this->steps(function (): void {
+            $this->db->transaction(fn () => $this->db->select('select 1'));
+        }, $levelsAtPause);
+
+        $this->assertSame(['A: select 1', 'A: COMMIT', 'A: finished, returned NULL'], $steps);
+        $this->assertSame([0, 1, 0, 0], $levelsAtPause);
+    }
+
+    public function test_each_action_pauses_at_its_own_commit_when_transactions_overlap(): void
+    {
+        SharedConnection::enable()->pauseInsideTransactions();
+        $transaction = fn () => $this->db->transaction(fn () => $this->db->select('select 1'));
+
+        $result = (new ConcurrentChecker())->check(
+            prepare: fn () => null,
+            actions: ['A' => $transaction, 'B' => $transaction],
+            rules: [],
+            rulesWhenFinished: [],
+            observe: fn () => [],
+        );
+
+        $this->assertSame(20, $result->explored); // 6!/(3!3!) orderings: query, COMMIT, finished
+    }
+
+    public function test_a_rollback_of_nested_transactions_ends_the_step(): void
+    {
+        $steps = $this->steps(function (): void {
+            $this->db->beginTransaction();
+            $this->db->beginTransaction();
+            $this->db->rollBack(0);
+            $this->db->select('select 1');
+        });
+
+        $this->assertSame(['A: ROLLBACK', 'A: select 1', 'A: finished, returned NULL'], $steps);
+    }
+
     /**
      * @param list<int> $levels transaction level each time the action paused
      * @return list<string>
@@ -93,9 +150,11 @@ final class SharedConnectionTest extends TestCase
             rulesWhenFinished: ['show the trace' => fn () => false],
             observe: function () use (&$levels): array {
                 $levels[] = $this->db->transactionLevel();
+
                 return [];
             },
         );
+
         return $result->trace->labels();
     }
 }

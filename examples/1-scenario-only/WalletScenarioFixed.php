@@ -22,12 +22,14 @@ final class WalletScenarioFixed
         if ($this->step[$who] !== 'start') {
             return false;
         }
+
         if ($this->balance >= 80) {
             $this->balance -= 80;
             $this->step[$who] = 'done';
         } else {
             $this->step[$who] = 'rejected';
         }
+
         return true;
     }
 

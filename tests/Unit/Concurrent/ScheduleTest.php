@@ -31,6 +31,7 @@ final class ScheduleTest extends TestCase
     public function test_walking_the_schedules_visits_every_option_once(): void
     {
         $visited = [];
+
         for ($schedule = Schedule::first(); $schedule !== null; $schedule = $schedule->next()) {
             $visited[] = [$schedule->pick(2), $schedule->pick(3)];
         }

@@ -61,6 +61,7 @@ final class PausingPdoTest extends TestCase
                 $db = new PausingPdo('sqlite::memory:');
                 $db->exec('CREATE TABLE counter (n INT)');
                 $db->exec('INSERT INTO counter (n) VALUES (0)');
+
                 return $db;
             },
             actions: ['A' => $increment, 'B' => $increment],

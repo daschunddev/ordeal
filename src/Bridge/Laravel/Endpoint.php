@@ -23,9 +23,12 @@ final class Endpoint
             if ($response->exception !== null) {
                 throw $response->exception;
             }
+
             $body = substr((string) $httpResponse->getContent(), 0, self::MAX_BODY_IN_ERROR);
+
             throw new RuntimeException("HTTP {$httpResponse->getStatusCode()}: {$body}");
         }
+
         return !$httpResponse->isClientError();
     }
 }

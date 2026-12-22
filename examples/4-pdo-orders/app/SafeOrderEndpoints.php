@@ -13,12 +13,15 @@ final class SafeOrderEndpoints extends OrderEndpoints
         if (!in_array($status, ['new', 'paid'], true)) {
             return 409;
         }
+
         if ($status === 'paid') {
             $this->db->prepare('INSERT INTO refunds (order_id, amount) SELECT id, charged FROM orders WHERE id = ?')
                 ->execute([$id]);
             $this->db->prepare('UPDATE orders SET refunded = charged WHERE id = ?')->execute([$id]);
         }
+
         $this->db->prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?")->execute([$id]);
+
         return 200;
     }
 }

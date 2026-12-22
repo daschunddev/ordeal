@@ -21,7 +21,9 @@ class OrderEndpoints
         if ($this->status($id) !== 'new') {
             return 409;
         }
+
         $this->db->prepare("UPDATE orders SET status = 'paid', charged = total WHERE id = ?")->execute([$id]);
+
         return 200;
     }
 
@@ -30,7 +32,9 @@ class OrderEndpoints
         if ($this->status($id) !== 'paid') {
             return 409;
         }
+
         $this->db->prepare("UPDATE orders SET status = 'shipped' WHERE id = ?")->execute([$id]);
+
         return 200;
     }
 
@@ -39,7 +43,9 @@ class OrderEndpoints
         if (!in_array($this->status($id), ['new', 'paid'], true)) {
             return 409;
         }
+
         $this->db->prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?")->execute([$id]);
+
         return 200;   // BUG: a paid order is cancelled but the money is kept
     }
 
@@ -52,6 +58,7 @@ class OrderEndpoints
     {
         $st = $this->db->prepare('SELECT status FROM orders WHERE id = ?');
         $st->execute([$id]);
+
         return (string) $st->fetchColumn();
     }
 }

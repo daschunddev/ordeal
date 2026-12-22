@@ -42,20 +42,25 @@ final class PausingMySqlConnection extends MySqlConnection
                     $query,
                     array_values($this->prepareBindings($bindings)),
                 );
+
                 $result = parent::runQueryCallback($query, $bindings, $callback);
                 break;
             } catch (Throwable $e) {
                 if (!Pause::isInsideCheck() || !self::isLockWait($e)) {
                     throw $e;
                 }
+
                 // MySQL undid only the statement; the transaction is still open.
                 Pause::blockedByLock(SqlPause::label($query, $bindings));
             }
         }
+
         if ($write !== null) {
             $this->guard->recordInsert($this->getPdo(), $write);
         }
+
         Pause::here(SqlPause::label($query, $bindings));
+
         return $result;
     }
 
@@ -67,6 +72,7 @@ final class PausingMySqlConnection extends MySqlConnection
                 return true;
             }
         }
+
         return false;
     }
 }

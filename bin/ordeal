@@ -15,6 +15,7 @@ if (!is_file($autoload)) {
     fwrite(STDERR, "No Composer autoloader at {$autoload}. Run `composer install` first.\n");
     exit(64);
 }
+
 require $autoload;
 
 // Exit codes, so CI can tell the outcomes apart.
@@ -32,6 +33,7 @@ if (!is_file($argv[1])) {
     fwrite(STDERR, "Scenario file not found: {$argv[1]}\n");
     exit(EXIT_BAD_USAGE);
 }
+
 require $argv[1];
 $class = $argv[2];
 if (!class_exists($class)) {

@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Ordeal\Sequential;
 
-use Closure;
 use InvalidArgumentException;
 use Ordeal\Results\ExploredIn;
 use Ordeal\Results\Result;
 use Ordeal\Results\Trace;
 use Ordeal\Support\Rules;
+use Ordeal\Support\Scenario;
 use Throwable;
 
 /**
@@ -22,21 +22,23 @@ final class ListedFlows
 {
     private const EXPLORED_IN = ExploredIn::ListedFlows;
 
-    /**
-     * @param array<string, callable(mixed): mixed> $actions
-     * @param list<list<string>> $flows action names, in the order to run them
-     */
+    private int $runs = 0;
+
+    /** @var array<string, mixed> of the flow that runs now */
+    private array $initialState = [];
+
+    private Trace $trace;
+
+    /** @param list<list<string>> $flows action names, in the order to run them */
     public function __construct(
-        private readonly Closure $prepare,
-        private readonly array $actions,
-        private readonly Rules $rules,
-        private readonly Closure $observe,
+        private readonly Scenario $scenario,
         private readonly array $flows,
         private readonly int $maxRuns,
     ) {
         if ($flows === []) {
             throw new InvalidArgumentException('onlyFlows needs at least one flow.');
         }
+
         foreach ($flows as $flow) {
             $this->assertRunnable($flow);
         }
@@ -44,18 +46,20 @@ final class ListedFlows
 
     public function run(): Result
     {
-        $runs = 0;
         foreach ($this->flows as $flow) {
-            if ($runs >= $this->maxRuns) {
-                return Result::limitReached($runs, self::EXPLORED_IN);
+            if ($this->runs >= $this->maxRuns) {
+                return Result::limitReached($this->runs, self::EXPLORED_IN);
             }
-            $runs++;
-            $result = $this->runFlow($flow, $runs);
+
+            $this->runs++;
+            $result = $this->runFlow($flow);
+
             if ($result !== null) {
                 return $result;
             }
         }
-        return Result::passed($runs, self::EXPLORED_IN);
+
+        return Result::passed($this->runs, self::EXPLORED_IN);
     }
 
     /**
@@ -63,37 +67,62 @@ final class ListedFlows
      *
      * @param list<string> $flow
      */
-    private function runFlow(array $flow, int $runs): ?Result
+    private function runFlow(array $flow): ?Result
     {
-        $fixture = ($this->prepare)();
-        $initialState = ($this->observe)($fixture);
-        $brokenRule = $this->rules->firstBroken($initialState);
+        $fixture = $this->scenario->prepare();
+        $this->trace = Trace::empty();
+        $this->initialState = $this->scenario->observe($fixture);
+        $brokenRule = $this->scenario->rules->firstBroken($this->initialState);
+
         if ($brokenRule !== null) {
-            return Result::failedAtStart($brokenRule, $initialState, self::EXPLORED_IN);
+            return Result::failedAtStart($brokenRule, $this->initialState, self::EXPLORED_IN);
         }
-        $failed = static fn (string $rule, Trace $trace): Result
-            => Result::failed($rule, $trace, $initialState, $runs, self::EXPLORED_IN);
 
-        $trace = Trace::empty();
         foreach ($flow as $name) {
-            try {
-                $outcome = ($this->actions[$name])($fixture);
-            } catch (Throwable $e) {
-                $trace = $trace->then(Rules::stepThatThrew($name, $e), ($this->observe)($fixture));
-                return $failed(Rules::brokenByThrowing($e), $trace);
-            }
-            $state = ($this->observe)($fixture);
-            if ($outcome === false) {
-                return $failed(self::refusal($name, $flow), $trace->then("{$name}: refused", $state));
-            }
+            $brokenRule = $this->takeStep($name, $fixture, $flow);
 
-            $trace = $trace->then($name, $state);
-            $brokenRule = $this->rules->firstBroken($state);
             if ($brokenRule !== null) {
-                return $failed($brokenRule, $trace);
+                return $this->failed($brokenRule);
             }
         }
+
         return null;
+    }
+
+    /**
+     * Runs one action and returns the rule it broke, if any.
+     *
+     * @param list<string> $flow
+     */
+    private function takeStep(string $name, mixed $fixture, array $flow): ?string
+    {
+        try {
+            $outcome = $this->scenario->run($name, $fixture);
+        } catch (Throwable $e) {
+            $state = $this->scenario->observe($fixture);
+            $this->trace = $this->trace->then(Rules::stepThatThrew($name, $e), $state);
+
+            return Rules::brokenByThrowing($e);
+        }
+
+        $isRefused = $outcome === false;
+        $state = $this->scenario->observe($fixture);
+        $this->trace = $this->trace->then($isRefused ? "{$name}: refused" : $name, $state);
+
+        return $isRefused
+            ? self::refusal($name, $flow)
+            : $this->scenario->rules->firstBroken($state);
+    }
+
+    private function failed(string $rule): Result
+    {
+        return Result::failed(
+            $rule,
+            $this->trace,
+            $this->initialState,
+            $this->runs,
+            self::EXPLORED_IN,
+        );
     }
 
     /** @param list<string> $flow */
@@ -102,9 +131,11 @@ final class ListedFlows
         if ($flow === []) {
             throw new InvalidArgumentException('A flow in onlyFlows needs at least one action.');
         }
+
         foreach ($flow as $name) {
-            if (!isset($this->actions[$name])) {
-                $known = implode(', ', array_keys($this->actions));
+            if (!isset($this->scenario->actions[$name])) {
+                $known = implode(', ', array_keys($this->scenario->actions));
+
                 throw new InvalidArgumentException(
                     "onlyFlows uses an unknown action '{$name}' (actions: {$known})."
                 );

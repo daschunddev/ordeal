@@ -7,6 +7,7 @@ namespace Ordeal\Sequential;
 use InvalidArgumentException;
 use Ordeal\Results\Result;
 use Ordeal\Support\Rules;
+use Ordeal\Support\Scenario;
 
 /**
  * Tries every sequence of actions, up to $maxSteps long, against a real app,
@@ -53,12 +54,13 @@ final class SequentialChecker
         if ($actions === []) {
             throw new InvalidArgumentException('SequentialChecker needs at least one action.');
         }
-        $rules = new Rules($rules);
+
+        $scenario = new Scenario($prepare(...), $actions, new Rules($rules), $observe(...));
+
         if ($onlyFlows !== null) {
-            $flows = new ListedFlows($prepare(...), $actions, $rules, $observe(...), $onlyFlows, $this->maxRuns);
-            return $flows->run();
+            return (new ListedFlows($scenario, $onlyFlows, $this->maxRuns))->run();
         }
-        $search = new SequentialSearch($prepare(...), $actions, $rules, $observe(...), $this->maxRuns);
-        return $search->run($this->maxSteps);
+
+        return (new SequentialSearch($scenario, $this->maxRuns))->run($this->maxSteps);
     }
 }
