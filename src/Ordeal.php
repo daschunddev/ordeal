@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ordeal;
+
+use Ordeal\Concurrent\ConcurrentChecker;
+use Ordeal\Contracts\PerActionResources;
+use Ordeal\InMemory\InMemoryChecker;
+use Ordeal\Sequential\SequentialChecker;
+
+
+final class Ordeal
+{
+    /** Checks every reachable state of a class with #[Action] and #[Rule] methods. */
+    public static function inMemory(int $maxStates = InMemoryChecker::DEFAULT_MAX_STATES): InMemoryChecker
+    {
+        return new InMemoryChecker($maxStates);
+    }
+
+    /** Checks every sequence of up to $maxSteps actions against a real app. */
+    public static function sequential(
+        int $maxSteps = SequentialChecker::DEFAULT_MAX_STEPS,
+        int $maxRuns = SequentialChecker::DEFAULT_MAX_RUNS,
+    ): SequentialChecker {
+        return new SequentialChecker($maxSteps, $maxRuns);
+    }
+
+    /** Checks every interleaving of concurrent actions, each in a Fiber. */
+    public static function concurrent(
+        int $maxRuns = ConcurrentChecker::DEFAULT_MAX_RUNS,
+        ?PerActionResources $resources = null,
+    ): ConcurrentChecker {
+        return new ConcurrentChecker($maxRuns, $resources);
+    }
+}

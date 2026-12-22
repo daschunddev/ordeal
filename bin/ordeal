@@ -1,0 +1,49 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// Usage: php bin/ordeal path/to/Scenario.php ScenarioClass [maxStates]
+
+use Ordeal\InMemory\InMemoryChecker;
+use Ordeal\Results\Status;
+
+// Installed as a dependency: the project's autoloader, so scenarios can use App\ classes.
+// Run from a checkout: this repository's own, after `composer install`.
+$autoload = $GLOBALS['_composer_autoload_path'] ?? __DIR__ . '/../vendor/autoload.php';
+if (!is_file($autoload)) {
+    fwrite(STDERR, "No Composer autoloader at {$autoload}. Run `composer install` first.\n");
+    exit(64);
+}
+require $autoload;
+
+// Exit codes, so CI can tell the outcomes apart.
+const EXIT_PASSED = 0;
+const EXIT_RULE_BROKEN = 1;
+const EXIT_LIMIT_REACHED = 2;
+const EXIT_BAD_USAGE = 64; // EX_USAGE from sysexits.h
+
+if ($argc < 3) {
+    fwrite(STDERR, "Usage: php bin/ordeal <scenario-file.php> <ScenarioClass> [maxStates]\n");
+    exit(EXIT_BAD_USAGE);
+}
+
+if (!is_file($argv[1])) {
+    fwrite(STDERR, "Scenario file not found: {$argv[1]}\n");
+    exit(EXIT_BAD_USAGE);
+}
+require $argv[1];
+$class = $argv[2];
+if (!class_exists($class)) {
+    fwrite(STDERR, "Class {$class} not found in {$argv[1]}\n");
+    exit(EXIT_BAD_USAGE);
+}
+
+$maxStates = (int) ($argv[3] ?? InMemoryChecker::DEFAULT_MAX_STATES);
+$result = (new InMemoryChecker($maxStates))->check($class);
+echo $result->report($class);
+exit(match ($result->status) {
+    Status::Passed => EXIT_PASSED,
+    Status::Failed => EXIT_RULE_BROKEN,
+    Status::LimitReached => EXIT_LIMIT_REACHED,
+});

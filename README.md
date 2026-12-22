@@ -1,0 +1,283 @@
+# Ordeal
+
+**Find the order of events that breaks your PHP code.**
+
+Tests check the orders you thought of. Ordeal tries all of them, up to limits you
+set: every sequence of actions, or every way concurrent actions can interleave.
+When a rule breaks, it prints the exact steps that broke it.
+
+Use it to find double spends, lost updates, deadlocks, and states that should be
+impossible, such as a cancelled order that kept the customer's money.
+
+> **Status:** early development. The API may change before 1.0.
+
+## Installation
+
+```bash
+composer require --dev daschunddev/ordeal
+```
+
+Requires PHP 8.1 or newer. The core has no dependencies. The optional Laravel
+integration needs Laravel 10.43 or newer.
+
+## Quick start
+
+Two withdrawals of 80 hit a balance of 100 at the same time. Can both succeed?
+
+```php
+<?php
+
+require 'vendor/autoload.php';
+
+use Ordeal\Concurrent\Pause;
+use Ordeal\Ordeal;
+
+$withdraw = function (object $wallet): bool {
+    $balance = $wallet->balance;
+    Pause::here('read the balance'); // another action may run here
+
+    if ($balance < 80) {
+        return false;
+    }
+    $wallet->balance = $balance - 80;
+    $wallet->paidOut += 80;
+
+    return true;
+};
+
+$result = Ordeal::concurrent()->check(
+    prepare: fn () => (object) ['balance' => 100, 'paidOut' => 0],
+    actions: ['A' => $withdraw, 'B' => $withdraw],
+    rules: [],
+    rulesWhenFinished: [
+        'never pay out more than the balance' => fn (array $state) => $state['paidOut'] <= 100,
+    ],
+    observe: fn (object $wallet) => (array) $wallet,
+);
+
+echo $result->report();
+```
+
+```text
+FAILED: rule 'never pay out more than the balance' broken after 2 interleavings.
+  start
+        balance=100  paidOut=0
+  1.  A: read the balance
+        balance=100  paidOut=0
+  2.  B: read the balance
+        balance=100  paidOut=0
+  3.  A: finished, returned true
+        balance=20  paidOut=80
+  4.  B: finished, returned true
+        balance=20  paidOut=160
+```
+
+Both read 100 before either one wrote. With a database you don't add the pauses
+yourself: the [PDO and Laravel integrations](#database-integrations) pause at
+every query.
+
+## How it works
+
+You describe four things, and Ordeal does the rest:
+
+| You provide | What it is |
+|---|---|
+| `prepare` | Builds a fresh starting point for every run and returns it (the *fixture*) |
+| `actions` | What can happen. Each receives the fixture; an exception fails the check |
+| `observe` | Returns the current state as an array |
+| `rules` | What must always be true of that state. A rule holds only if it returns `true` |
+
+### Choosing a checker
+
+| Checker | Tries | Use it for |
+|---|---|---|
+| `Ordeal::sequential()` | Every sequence of actions | Endpoints and services called one after another |
+| `Ordeal::concurrent()` | Every interleaving of actions | Race conditions and deadlocks |
+| `Ordeal::inMemory()` | Every reachable state of an object | Entities and state machines, without a database |
+
+## Usage
+
+### Sequences of actions
+
+This Laravel test calls the endpoints in every order, up to four calls. An action
+that returns `false` was refused, and the search moves on.
+
+```php
+use Ordeal\Bridge\Laravel\Endpoint;
+use Ordeal\Bridge\Laravel\Prepare;
+use Ordeal\Bridge\PHPUnit\OrdealAssertions;
+use Ordeal\Ordeal;
+
+class OrderTest extends TestCase
+{
+    use OrdealAssertions;
+
+    public function test_no_order_of_calls_breaks_an_order(): void
+    {
+        $prepare = Prepare::rolledBack(fn () => Order::factory()->create()->id);
+        $call = fn (string $action) => fn (int $id) =>
+            Endpoint::happened($this->postJson("/orders/{$id}/{$action}"));
+
+        $result = Ordeal::sequential(maxSteps: 4)->check(
+            prepare: $prepare,
+            actions: [
+                'pay' => $call('pay'),
+                'ship' => $call('ship'),
+                'cancel' => $call('cancel'),
+            ],
+            rules: [
+                'cancelled orders keep no money' => fn (array $state) =>
+                    $state['status'] !== 'cancelled' || $state['charged'] === $state['refunded'],
+            ],
+            observe: fn (int $id) => Order::findOrFail($id)->only(['status', 'charged', 'refunded']),
+        );
+        $prepare->cleanUp();
+
+        $this->assertCheckPasses($result); // on failure, the message is the full trace
+    }
+}
+```
+
+`Endpoint::happened()` treats 2xx and 3xx as done, 4xx as refused and 5xx as a bug.
+
+To run only certain flows instead of every order, list them. A refused step then
+fails the check, and `maxSteps` does not apply:
+
+```php
+onlyFlows: [
+    ['pay', 'ship'],
+    ['pay', 'cancel'],
+],
+```
+
+### Concurrent actions
+
+`rules` are checked after every step, and `rulesWhenFinished` once all actions are
+done. Outside a database, mark where another action may run with `Pause`:
+
+| Method | Effect |
+|---|---|
+| `Pause::here('label')` | Lets another action run here |
+| `Pause::asOneStep(fn () => ...)` | Runs the callback without pausing inside it |
+| `Pause::blockedByLock('label')` | Lets other actions run until a lock may be free; call it in a retry loop |
+
+These do nothing outside a check (`asOneStep()` just runs the callback).
+
+### Objects in memory
+
+Wrap your class in a scenario. Public methods marked `#[Action]` are the steps and
+`#[Rule]` methods are the rules:
+
+```php
+use Ordeal\Attributes\Action;
+use Ordeal\Attributes\Rule;
+
+final class TurnstileScenario
+{
+    public bool $locked = true;
+    public int $coins = 0;
+
+    #[Action]
+    public function insertCoin(): bool
+    {
+        if ($this->coins === 3) {
+            return false; // refused: keeps the number of states finite
+        }
+        $this->coins++;
+        $this->locked = false;
+
+        return true;
+    }
+
+    #[Rule]
+    public function opensOnlyWhenPaid(): bool
+    {
+        return $this->locked || $this->coins > 0;
+    }
+}
+```
+
+```bash
+vendor/bin/ordeal TurnstileScenario.php TurnstileScenario
+```
+
+The command exits with 0 if every rule held, 1 if one broke, 2 if the limit was
+reached and 64 for wrong usage. From PHP, use
+`Ordeal::inMemory()->check(TurnstileScenario::class)`. The scenario must be
+serializable.
+
+## Database integrations
+
+| Integration | Setup | Transactions |
+|---|---|---|
+| PDO | Use `new PausingPdo($dsn, ...)` in place of `PDO` | Run as one step |
+| Laravel, shared connection | `SharedConnection::enable()` | Run as one step |
+| Laravel with MySQL, separate connections | `new SeparateConnections(...)` | Real, with row locks and deadlocks |
+
+The classes are in `Ordeal\Bridge\Pdo` and `Ordeal\Bridge\Laravel`.
+
+With a shared connection, a pass does not cover races *inside* transactions. Use
+separate connections for those.
+
+> [!WARNING]
+> `SeparateConnections` **commits real data**. It limits writes to rows the check
+> created and deletes them afterwards, but it is not yet covered by automated tests
+> against a MySQL server. Only use it on a database you can afford to lose.
+
+```php
+use Ordeal\Bridge\Laravel\SeparateConnections;
+
+$db = new SeparateConnections(actions: ['A', 'B'], writableTables: ['orders', 'refunds']);
+
+try {
+    $result = Ordeal::concurrent(resources: $db)->check(
+        prepare: $db->prepare(fn () => Order::factory()->create()->id),
+        actions: ['A' => $refund, 'B' => $refund],
+        // rules, rulesWhenFinished, observe
+    );
+} finally {
+    $db->cleanUp();
+}
+```
+
+It needs MySQL 8.0 or MariaDB 10.2.4 or newer, and an auto-increment id and no
+triggers on every writable table. Avoid inserting several rows at once with ids you
+chose yourself.
+
+## Limitations
+
+- A pass covers only your rules, within your limits. It is not a proof.
+- The number of runs grows fast. Start with 2 or 3 concurrent actions, or 3 to 5 steps.
+- The code must behave the same on every run, so fake clocks, randomness and external calls.
+- `observe` must return everything the rules depend on.
+- Concurrent actions switch only at pause points and queries.
+- Caches, queues and files are not reset between runs unless `prepare` does it.
+
+## Examples
+
+The [`examples`](examples) folder goes from a single scenario file to a Laravel app.
+From a clone of this repository, after `composer install`:
+
+```bash
+php bin/ordeal examples/1-scenario-only/WalletScenario.php WalletScenario
+php bin/ordeal examples/3-wrap-real-class/OrderScenario.php OrderScenario
+php examples/2-real-code/check/wallet_race_check.php
+php examples/4-pdo-orders/check.php # needs pdo_sqlite
+```
+
+Most of them contain a bug on purpose, so expect failures with a trace.
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening one, please run:
+
+```bash
+composer test
+composer analyse
+```
+
+Classes marked `@internal` can change in any release.
+
+## License
+
+Ordeal is open source under the [MIT license](LICENSE).

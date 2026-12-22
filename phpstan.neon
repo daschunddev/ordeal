@@ -1,0 +1,10 @@
+parameters:
+    level: 5
+    paths:
+        - src
+        - tests
+    ignoreErrors:
+        # The test exists to show that a private observe() is rejected.
+        -
+            identifier: method.unused
+            path: tests/Unit/InMemory/InMemoryCheckerTest.php
