@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Concurrent;
+namespace Ordeal\Concurrent\Internal;
 
 /**
  * Tells why an action handed control back.

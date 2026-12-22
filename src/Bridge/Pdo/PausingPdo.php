@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ordeal\Bridge\Pdo;
 
-use Ordeal\Concurrent\ActionPauseState;
+use Ordeal\Concurrent\Internal\ActionPauseState;
 use Ordeal\Concurrent\Pause;
 use Ordeal\Support\SqlPause;
 use PDO;

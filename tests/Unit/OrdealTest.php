@@ -39,8 +39,6 @@ final class OrdealTest extends TestCase
         $result = Ordeal::concurrent(maxRuns: 1)->check(
             prepare: fn () => null,
             actions: ['A' => fn () => null, 'B' => fn () => null],
-            rules: [],
-            rulesWhenFinished: [],
             observe: fn () => [],
         );
 

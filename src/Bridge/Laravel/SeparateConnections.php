@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ordeal\Bridge\Laravel;
 
-use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
@@ -16,6 +15,7 @@ use LogicException;
 use Ordeal\Bridge\Laravel\MySql\CreatedRowsJournal;
 use Ordeal\Bridge\Laravel\MySql\JournalLocation;
 use Ordeal\Bridge\Laravel\MySql\OwnRowsGuard;
+use Ordeal\Bridge\Laravel\MySql\PausingMySqlConnection;
 use Ordeal\Bridge\Laravel\MySql\WriteStatement;
 use Ordeal\Concurrent\Pause;
 use Ordeal\Contracts\PerActionResources;
@@ -25,7 +25,7 @@ use ReflectionProperty;
 /**
  * Gives each concurrent action its own MySQL connection, so transactions and locks
  * behave as in production. Data is COMMITTED, so writes are limited to rows the
- * check inserted, and those are deleted afterwards. Always call cleanUp().
+ * check inserted, and those are deleted afterwards.
  */
 final class SeparateConnections implements PerActionResources
 {
@@ -38,13 +38,16 @@ final class SeparateConnections implements PerActionResources
     private readonly DatabaseManager $manager;
     private readonly string $connection;
     private readonly Connection $original;
-    private readonly CreatedRowsJournal $journal;
     private readonly ReflectionProperty $managerConnections;
+    private CreatedRowsJournal $journal;
 
     /** @var array<string, PausingMySqlConnection> 'checker' or action name => connection */
     private array $connections = [];
 
-    private bool $active = true;
+    private bool $isActive = false;
+
+    /** Laravel cannot remove its listeners, so a second check must not add them again. */
+    private bool $isListening = false;
 
     /** Tells whether the env variable ORDEAL_SEPARATE_CONNECTIONS is 1. */
     public static function requested(): bool
@@ -52,80 +55,44 @@ final class SeparateConnections implements PerActionResources
         return (getenv(self::FLAG) ?: ($_ENV[self::FLAG] ?? $_SERVER[self::FLAG] ?? '')) === '1';
     }
 
-    /**
-     * @param list<string> $actions names, as given to ConcurrentChecker
-     * @param list<string> $writableTables tables the seed and the actions may write
-     */
+    /** @param list<string> $writableTables tables the seed and the actions may write */
     public function __construct(
-        array $actions,
-        array $writableTables,
+        private readonly array $writableTables,
         ?string $connection = null,
-        int $lockWaitSeconds = self::MIN_LOCK_WAIT_SECONDS,
+        private readonly int $lockWaitSeconds = self::MIN_LOCK_WAIT_SECONDS,
     ) {
         $this->manager = DB::getFacadeRoot();
         $this->connection = $connection ?? $this->manager->getDefaultConnection();
         $this->original = $this->manager->connection($this->connection);
+
         if ($this->original->getDriverName() !== 'mysql') {
             throw new LogicException('SeparateConnections needs a MySQL connection.');
         }
 
         $this->managerConnections = new ReflectionProperty(DatabaseManager::class, 'connections');
+    }
 
-        $config = self::singleHostConfig($this->original->getConfig());
-        $server = (string) ($config['host'] ?? $config['unix_socket'] ?? 'localhost');
-        $journalLocation = new JournalLocation($server, $config['database']);
-        $this->journal = CreatedRowsJournal::start($journalLocation);
-        $guard = new OwnRowsGuard($writableTables, $this->journal);
-
-        foreach ([self::CHECKER, ...$actions] as $key) {
-            $this->connections[$key] = $this->open($key, $config, $guard);
-        }
-
-        $guard->prepare($this->checkerPdo());
-        CreatedRowsJournal::recover($this->checkerPdo(), $journalLocation); // crashed runs
-
-        foreach ($actions as $action) {
-            $this->connections[$action]->statement(
-                'set session innodb_lock_wait_timeout = ' . max(self::MIN_LOCK_WAIT_SECONDS, $lockWaitSeconds)
-            );
-        }
-
+    /** Opens a connection for each action and one for the checker. */
+    public function beforeCheck(array $actions): void
+    {
+        $this->openConnections($actions);
         $this->assertStatementRollbackOnTimeout();
-        $this->guardOtherConnections();
-        $this->pauseAtTransactionEnd();
+
+        if (!$this->isListening) {
+            $this->guardOtherConnections();
+            $this->pauseAtTransactionEnd();
+            $this->isListening = true;
+        }
+
+        $this->isActive = true;
         $this->useFor(null);
     }
 
-    /**
-     * Builds ConcurrentChecker's prepare callback, which deletes the previous
-     * interleaving's rows and then seeds. The seed's return value is the fixture.
-     */
-    public function prepare(?Closure $seed = null): Closure
+    public function beforeRun(): void
     {
-        return function () use ($seed): mixed {
-            $this->journal->deleteAll($this->checkerPdo());
-
-            return $seed !== null ? $seed() : null;
-        };
     }
 
-    public function useFor(?string $action): void
-    {
-        if ($action !== null && !isset($this->connections[$action])) {
-            $known = implode(', ', array_diff(array_keys($this->connections), [self::CHECKER]));
-
-            throw new LogicException(
-                "SeparateConnections has no connection for action '{$action}' (it was given: {$known}). "
-                . 'Pass the same action names to SeparateConnections and ConcurrentChecker::check().'
-            );
-        }
-
-        $connections = $this->managerConnections->getValue($this->manager);
-        $connections[$this->connection] = $this->connections[$action ?? self::CHECKER];
-        $this->managerConnections->setValue($this->manager, $connections);
-    }
-
-    public function releaseAfterRun(): void
+    public function afterRun(): void
     {
         foreach ($this->connections as $connection) {
             if ($connection->transactionLevel() > 0) {
@@ -136,25 +103,66 @@ final class SeparateConnections implements PerActionResources
                 $connection->getPdo()->rollBack();
             }
         }
+
+        $this->journal->deleteAll($this->checkerPdo());
     }
 
-    public function cleanUp(): void
+    public function afterCheck(): void
     {
-        if (!$this->active) {
-            return;
-        }
+        $this->isActive = false;
+        $this->replaceConnection($this->original);
 
-        $this->releaseAfterRun();
-        $this->journal->finish($this->checkerPdo());
-        $this->active = false;
-
-        $connections = $this->managerConnections->getValue($this->manager);
-        $connections[$this->connection] = $this->original;
-        $this->managerConnections->setValue($this->manager, $connections);
-
+        // Closed first: one that could not roll back may still lock rows to delete.
         foreach (array_keys($this->connections) as $key) {
-            $this->manager->purge($this->name($key));
+            if ($key !== self::CHECKER) {
+                $this->manager->purge($this->name($key));
+            }
         }
+
+        try {
+            $this->journal->finish($this->checkerPdo());
+        } finally {
+            $this->manager->purge($this->name(self::CHECKER));
+            $this->connections = [];
+        }
+    }
+
+    public function useFor(?string $action): void
+    {
+        $this->replaceConnection($this->connections[$action ?? self::CHECKER]);
+    }
+
+    /** @param list<string> $actions */
+    private function openConnections(array $actions): void
+    {
+        $config = self::singleHostConfig($this->original->getConfig());
+        $server = (string) ($config['host'] ?? $config['unix_socket'] ?? 'localhost');
+        $journalLocation = new JournalLocation($server, $config['database']);
+        $this->journal = CreatedRowsJournal::start($journalLocation);
+        $guard = new OwnRowsGuard($this->writableTables, $this->journal);
+
+        foreach ([self::CHECKER, ...$actions] as $key) {
+            $this->connections[$key] = $this->open($key, $config, $guard);
+        }
+
+        $guard->prepare($this->checkerPdo());
+        CreatedRowsJournal::recover($this->checkerPdo(), $journalLocation); // crashed runs
+
+        $lockWaitSeconds = max(self::MIN_LOCK_WAIT_SECONDS, $this->lockWaitSeconds);
+
+        foreach ($actions as $action) {
+            $this->connections[$action]->statement(
+                "set session innodb_lock_wait_timeout = {$lockWaitSeconds}"
+            );
+        }
+    }
+
+    /** Laravel has no public way to swap a resolved connection. */
+    private function replaceConnection(Connection $connection): void
+    {
+        $connections = $this->managerConnections->getValue($this->manager);
+        $connections[$this->connection] = $connection;
+        $this->managerConnections->setValue($this->manager, $connections);
     }
 
     private function open(string $key, array $config, OwnRowsGuard $guard): PausingMySqlConnection
@@ -240,7 +248,7 @@ final class SeparateConnections implements PerActionResources
         }
 
         $connection->beforeExecuting(function (string $query) use ($connection): void {
-            if ($this->active && WriteStatement::parse($query) !== null) {
+            if ($this->isActive && WriteStatement::parse($query) !== null) {
                 throw new LogicException(
                     "ordeal: write through connection '{$connection->getName()}' during a "
                     . "separate-connections check; it would not be cleaned up. Statement: {$query}"
@@ -257,12 +265,12 @@ final class SeparateConnections implements PerActionResources
     {
         $events = [TransactionCommitted::class, TransactionRolledBack::class];
         Event::listen($events, function (TransactionCommitted|TransactionRolledBack $event): void {
-            $connection = $event->connection;
-            if (!$this->active || !$connection instanceof PausingMySqlConnection) {
+            // Another SeparateConnections in the same check pauses at its own.
+            if (!in_array($event->connection, $this->connections, true)) {
                 return;
             }
 
-            if ($connection->transactionLevel() === 0) {
+            if ($event->connection->transactionLevel() === 0) {
                 Pause::here($event instanceof TransactionCommitted ? 'COMMIT' : 'ROLLBACK');
             }
         });

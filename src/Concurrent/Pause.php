@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Ordeal\Concurrent;
 
 use Fiber;
+use Ordeal\Concurrent\Internal\ActionPauseState;
+use Ordeal\Concurrent\Internal\ActionStep;
 
 /**
  * Marks pause points, where another action may run. They only act inside an action

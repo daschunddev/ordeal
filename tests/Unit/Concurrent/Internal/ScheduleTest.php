@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Tests\Unit\Concurrent;
+namespace Ordeal\Tests\Unit\Concurrent\Internal;
 
 use LogicException;
-use Ordeal\Concurrent\Schedule;
+use Ordeal\Concurrent\Internal\Schedule;
 use PHPUnit\Framework\TestCase;
 
 final class ScheduleTest extends TestCase

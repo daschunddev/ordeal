@@ -87,16 +87,16 @@ final class InMemoryCacheTest extends TestCase
     public function test_pauses_only_where_asked(): void
     {
         $result = (new ConcurrentChecker())->check(
-            prepare: fn () => InMemoryCache::replace()->pauseOnlyAfter(
-                fn (string $operation) => $operation === 'cache unlock l',
-            ),
+            prepare: fn () => null,
             actions: ['A' => function (): void {
                 Cache::increment('n');
                 Cache::lock('l', 10)->block(10, fn () => Cache::get('n'));
             }],
-            rules: [],
             rulesWhenFinished: ['show the trace' => fn () => false],
             observe: fn () => [],
+            using: [(new InMemoryCache())->pauseOnlyAfter(
+                fn (string $operation) => $operation === 'cache unlock l',
+            )],
         );
 
         $this->assertSame(['A: cache unlock l', 'A: finished, returned NULL'], $result->trace->labels());
@@ -130,12 +130,31 @@ final class InMemoryCacheTest extends TestCase
 
     public function test_actions_do_not_share_a_cached_object(): void
     {
-        InMemoryCache::replace();
-        Cache::put('object', (object) ['n' => 0], 60);
+        $result = $this->checkTwice(
+            function (): void {
+                Cache::add('object', (object) ['n' => 0], 60);
+                Cache::get('object')->n = 1; // changes a copy
+            },
+            fn () => Cache::get('object')->n === 0,
+        );
 
-        Cache::get('object')->n = 1;
+        $this->assertSame(Status::Passed, $result->status);
+    }
 
-        $this->assertSame(0, Cache::get('object')->n);
+    public function test_every_run_starts_without_values_or_locks(): void
+    {
+        $result = $this->checkTwice(
+            function (ArrayObject $added): void {
+                Cache::increment('n');
+
+                if (Cache::lock('never released', 10)->get()) {
+                    $added[] = true;
+                }
+            },
+            fn (array $state) => $state === ['n' => 2, 'added' => 1],
+        );
+
+        $this->assertSame(Status::Passed, $result->status);
     }
 
     public function test_replaces_only_the_given_store(): void
@@ -143,19 +162,65 @@ final class InMemoryCacheTest extends TestCase
         Cache::store('main')->put('key', 'main', 60);
         Cache::store('other')->put('key', 'other', 60);
 
-        InMemoryCache::replace('other');
+        $result = (new ConcurrentChecker())->check(
+            prepare: fn () => null,
+            actions: ['A' => fn () => null],
+            rules: [
+                'main is kept' => fn (array $state) => $state['main'] === 'main',
+                'other is empty' => fn (array $state) => $state['other'] === null,
+            ],
+            observe: fn () => [
+                'main' => Cache::store('main')->get('key'),
+                'other' => Cache::store('other')->get('key'),
+            ],
+            using: [new InMemoryCache('other')],
+        );
 
-        $this->assertSame('main', Cache::store('main')->get('key'));
-        $this->assertNull(Cache::store('other')->get('key'));
+        $this->assertSame(Status::Passed, $result->status);
     }
 
-    public function test_a_lock_works_outside_a_check(): void
+    public function test_a_lock_works_in_prepare(): void
     {
-        InMemoryCache::replace();
+        $result = (new ConcurrentChecker())->check(
+            prepare: fn () => [
+                'callback' => Cache::lock('l', 10)->block(1, fn () => 'ran'),
+                'first' => Cache::lock('l', 10)->get(),
+                'second' => Cache::lock('l', 10)->get(),
+            ],
+            actions: ['A' => fn () => null],
+            rules: [
+                'the callback ran' => fn (array $state) => $state['callback'] === 'ran',
+                'one holder at a time' => fn (array $state) => $state['first'] && !$state['second'],
+            ],
+            observe: fn (array $prepared) => $prepared,
+            using: [new InMemoryCache()],
+        );
 
-        $this->assertSame('ran', Cache::lock('l', 10)->block(1, fn () => 'ran'));
-        $this->assertTrue(Cache::lock('l', 10)->get());
-        $this->assertFalse(Cache::lock('l', 10)->get());
+        $this->assertSame(Status::Passed, $result->status);
+    }
+
+    public function test_the_original_store_is_back_with_its_values_after_the_check(): void
+    {
+        $original = Cache::getStore();
+        Cache::put('n', 'kept', 60);
+
+        $this->checkTwice(fn () => Cache::increment('n'));
+
+        $this->assertSame($original, Cache::getStore());
+        $this->assertSame('kept', Cache::get('n'));
+    }
+
+    public function test_a_class_that_already_holds_the_cache_uses_the_replaced_store(): void
+    {
+        $injected = Cache::store('main');
+
+        foreach (['first check', 'second check'] as $check) {
+            $result = $this->checkTwice(fn () => $injected->increment('n'));
+
+            $this->assertSame(Status::Passed, $result->status, $check);
+        }
+
+        $this->assertNull($injected->get('n'));
     }
 
     /**
@@ -165,17 +230,14 @@ final class InMemoryCacheTest extends TestCase
     private function checkTwice(Closure $action, ?Closure $whenFinished = null, array $rules = []): Result
     {
         return (new ConcurrentChecker())->check(
-            prepare: function (): ArrayObject {
-                InMemoryCache::replace();
-
-                return new ArrayObject();
-            },
+            prepare: fn () => new ArrayObject(),
             actions: ['A' => $action, 'B' => $action],
             rules: $rules,
             rulesWhenFinished: [
                 'both counted' => $whenFinished ?? fn (array $state) => $state['n'] === 2,
             ],
             observe: fn (ArrayObject $added) => ['n' => Cache::get('n', 0), 'added' => count($added)],
+            using: [new InMemoryCache()],
         );
     }
 }

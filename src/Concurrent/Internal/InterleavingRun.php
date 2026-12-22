@@ -2,9 +2,8 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Concurrent;
+namespace Ordeal\Concurrent\Internal;
 
-use Ordeal\Contracts\PerActionResources;
 use Ordeal\Results\ExploredIn;
 use Ordeal\Results\Result;
 use Ordeal\Results\Trace;
@@ -36,7 +35,6 @@ final class InterleavingRun
         private readonly Scenario $scenario,
         private readonly Rules $rulesWhenFinished,
         private readonly Schedule $schedule,
-        private readonly ?PerActionResources $resources,
         private readonly int $maxSteps,
         private readonly int $number,
     ) {
@@ -56,7 +54,7 @@ final class InterleavingRun
             return Result::failedAtStart($brokenRule, $this->initialState, self::EXPLORED_IN);
         }
 
-        $running = new RunningActions($this->scenario->actions, $this->fixture, $this->resources);
+        $running = new RunningActions($this->scenario, $this->fixture);
 
         try {
             return $this->runToTheEnd($running);

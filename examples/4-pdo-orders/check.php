@@ -94,9 +94,8 @@ function checkRefundRace(string $refundClass, array $rules, callable $observe): 
     return (new ConcurrentChecker())->check(
         prepare: $prepare,
         actions: ['A' => $refund, 'B' => $refund],
-        rules: [],
-        rulesWhenFinished: $rules,
         observe: $observe,
+        rulesWhenFinished: $rules,
     );
 }
 

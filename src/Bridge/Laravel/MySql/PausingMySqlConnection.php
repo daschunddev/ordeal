@@ -2,11 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Bridge\Laravel;
+namespace Ordeal\Bridge\Laravel\MySql;
 
 use Closure;
 use Illuminate\Database\MySqlConnection;
-use Ordeal\Bridge\Laravel\MySql\OwnRowsGuard;
 use Ordeal\Concurrent\Pause;
 use Ordeal\Support\SqlPause;
 use PDOException;

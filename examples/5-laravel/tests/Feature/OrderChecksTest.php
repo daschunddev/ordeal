@@ -6,7 +6,7 @@ use App\Models\Order;
 use App\Models\Refund;
 use App\Services\RefundService;
 use Ordeal\Bridge\Laravel\Endpoint;
-use Ordeal\Bridge\Laravel\Prepare;
+use Ordeal\Bridge\Laravel\RolledBackDatabase;
 use Ordeal\Bridge\Laravel\SharedConnection;
 use Ordeal\Bridge\PHPUnit\OrdealAssertions;
 use Ordeal\Concurrent\ConcurrentChecker;
@@ -14,8 +14,8 @@ use Ordeal\Sequential\SequentialChecker;
 use Tests\TestCase;
 
 /**
- * Needs no RefreshDatabase: Prepare::rolledBack() wraps every run in a transaction
- * and rolls it back, so the database is left exactly as it was. The tables must
+ * Needs no RefreshDatabase: RolledBackDatabase wraps every run in a transaction and
+ * rolls it back, so the database is left exactly as it was. The tables must
  * already exist (run your migrations on the test database once).
  */
 class OrderChecksTest extends TestCase
@@ -25,24 +25,21 @@ class OrderChecksTest extends TestCase
     /** 1. Call the endpoints in every possible order (up to 4 calls). */
     public function test_no_order_of_endpoint_calls_breaks_the_rules(): void
     {
-        $prepare = Prepare::rolledBack(fn () => $this->newOrder('new', charged: 0));
-
         $call = fn (string $action) =>
             fn (int $orderId) => Endpoint::happened($this->postJson("/orders/{$orderId}/{$action}"));
 
         $result = (new SequentialChecker(maxSteps: 4))->check(
-            prepare: $prepare,
+            prepare: fn () => $this->newOrder('new', charged: 0),
             actions: [
                 'pay' => $call('pay'),
                 'ship' => $call('ship'),
                 'cancel' => $call('cancel'),
                 'refund' => $call('refund'),
             ],
-            rules: $this->rules(),
             observe: fn (int $orderId) => $this->state($orderId),
+            rules: $this->rules(),
+            using: [new RolledBackDatabase()],
         );
-
-        $prepare->cleanUp();
 
         $this->assertCheckPasses($result);
     }
@@ -50,20 +47,18 @@ class OrderChecksTest extends TestCase
     /** 2. Two refunds of the same order at the same moment. */
     public function test_two_simultaneous_refunds_pay_out_once(): void
     {
-        SharedConnection::enable();   // every query becomes a point where the other action may run
-        $prepare = Prepare::rolledBack(fn () => $this->newOrder('paid', charged: 50));
-
         $refund = fn (int $orderId) => app(RefundService::class)->refund($orderId);
 
         $result = (new ConcurrentChecker())->check(
-            prepare: $prepare,
+            prepare: fn () => $this->newOrder('paid', charged: 50),
             actions: ['A' => $refund, 'B' => $refund],
-            rules: [],
-            rulesWhenFinished: $this->rules(),
             observe: fn (int $orderId) => $this->state($orderId),
+            rulesWhenFinished: $this->rules(),
+            using: [
+                new RolledBackDatabase(),
+                new SharedConnection(), // every query becomes a point where the other action may run
+            ],
         );
-
-        $prepare->cleanUp();
 
         $this->assertCheckPasses($result);
     }

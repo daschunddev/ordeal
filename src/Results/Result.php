@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ordeal\Results;
 
+use Ordeal\Results\Internal\ResultReport;
+
 final class Result
 {
     private function __construct(

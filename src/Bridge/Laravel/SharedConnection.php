@@ -13,48 +13,33 @@ use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Ordeal\Bridge\Laravel\Database\TransactionDepths;
-use Ordeal\Concurrent\ActionPauseState;
+use Ordeal\Concurrent\Internal\ActionPauseState;
 use Ordeal\Concurrent\Pause;
+use Ordeal\Contracts\Environment;
 use Ordeal\Support\PausePoints;
 use Ordeal\Support\SqlPause;
-use WeakMap;
 
 /**
  * Makes every query a pause point. All actions share one connection, so a
  * transaction runs as one step, and a pass does not cover races inside
  * transactions. Use SeparateConnections for those.
  */
-final class SharedConnection
+final class SharedConnection implements Environment
 {
-    /** @var WeakMap<Connection, self>|null */
-    private static ?WeakMap $enabled = null;
-
     private PausePoints $pausePoints;
 
     private bool $pausesInsideTransactions = false;
 
     private TransactionDepths $transactions;
 
-    private function __construct(Connection $db)
+    /** The connection it listens to. Laravel cannot remove the listeners afterwards. */
+    private ?Connection $db = null;
+
+    private bool $isActive = false;
+
+    public function __construct(private readonly ?string $connection = null)
     {
-        $this->reset($db);
-    }
-
-    /** Enables pausing on a connection. Calling it again goes back to the defaults. */
-    public static function enable(?string $connection = null): self
-    {
-        $db = DB::connection($connection);
-        self::$enabled ??= new WeakMap();
-
-        if (isset(self::$enabled[$db])) {
-            return self::$enabled[$db]->reset($db);
-        }
-
-        $sharedConnection = new self($db);
-        $sharedConnection->listenToQueries($db);
-        $sharedConnection->listenToTransactions($db);
-
-        return self::$enabled[$db] = $sharedConnection;
+        $this->pausePoints = PausePoints::all();
     }
 
     /**
@@ -82,49 +67,79 @@ final class SharedConnection
         return $this;
     }
 
-    private function reset(Connection $db): self
+    public function beforeCheck(array $actions): void
     {
-        $this->pausePoints = PausePoints::all();
-        $this->pausesInsideTransactions = false;
-        $this->transactions = new TransactionDepths($db->transactionLevel());
+        $db = DB::connection($this->connection);
 
-        return $this;
+        if ($db !== $this->db) {
+            $this->db = $db;
+            $this->listenToQueries($db);
+            $this->listenToTransactions();
+        }
+
+        $this->transactions = new TransactionDepths($db->transactionLevel());
+        $this->isActive = true;
+    }
+
+    public function beforeRun(): void
+    {
+    }
+
+    public function afterRun(): void
+    {
+    }
+
+    public function afterCheck(): void
+    {
+        $this->isActive = false;
     }
 
     private function listenToQueries(Connection $db): void
     {
-        $db->beforeExecuting(SqlPause::beforeQuery(...));
+        $beforeQuery = function () use ($db): void {
+            if ($this->isPausing($db)) {
+                SqlPause::beforeQuery();
+            }
+        };
+
+        $db->beforeExecuting($beforeQuery);
 
         // Laravel's TransactionBeginning event comes after BEGIN, too late to pause.
-        $db->beforeStartingTransaction(SqlPause::beforeQuery(...));
+        $db->beforeStartingTransaction($beforeQuery);
 
+        // Laravel calls this for the queries of every connection.
         $db->listen(function (QueryExecuted $query): void {
-            if ($this->isPausePoint($query->sql, $query->bindings)) {
+            if ($this->isPausing($query->connection) && $this->isPausePoint($query->sql, $query->bindings)) {
                 SqlPause::afterQuery($query->sql, $query->bindings);
             }
         });
     }
 
     /** BEGIN and COMMIT arrive as separate events, so this cannot use Pause::asOneStep(). */
-    private function listenToTransactions(Connection $db): void
+    private function listenToTransactions(): void
     {
-        Event::listen(TransactionBeginning::class, function (TransactionBeginning $event) use ($db): void {
-            if ($event->connection === $db) {
-                $this->transactionBegan($db->transactionLevel());
+        Event::listen(TransactionBeginning::class, function (TransactionBeginning $event): void {
+            if ($this->isPausing($event->connection)) {
+                $this->transactionBegan($event->connection->transactionLevel());
             }
         });
 
-        Event::listen(TransactionCommitted::class, function (TransactionCommitted $event) use ($db): void {
-            if ($event->connection === $db) {
-                $this->transactionEnded('COMMIT', $db->transactionLevel());
+        Event::listen(TransactionCommitted::class, function (TransactionCommitted $event): void {
+            if ($this->isPausing($event->connection)) {
+                $this->transactionEnded('COMMIT', $event->connection->transactionLevel());
             }
         });
 
-        Event::listen(TransactionRolledBack::class, function (TransactionRolledBack $event) use ($db): void {
-            if ($event->connection === $db) {
-                $this->transactionEnded('ROLLBACK', $db->transactionLevel());
+        Event::listen(TransactionRolledBack::class, function (TransactionRolledBack $event): void {
+            if ($this->isPausing($event->connection)) {
+                $this->transactionEnded('ROLLBACK', $event->connection->transactionLevel());
             }
         });
+    }
+
+    private function isPausing(Connection $db): bool
+    {
+        return $this->isActive && $db === $this->db;
     }
 
     private function transactionBegan(int $connectionLevel): void

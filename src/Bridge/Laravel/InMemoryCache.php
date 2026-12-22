@@ -5,37 +5,30 @@ declare(strict_types=1);
 namespace Ordeal\Bridge\Laravel;
 
 use Closure;
+use Illuminate\Cache\Repository;
+use Illuminate\Contracts\Cache\Store;
 use Illuminate\Support\Facades\Cache;
+use LogicException;
 use Ordeal\Bridge\Laravel\Cache\PausingArrayStore;
+use Ordeal\Contracts\Environment;
 use Ordeal\Support\PausePoints;
 
 /**
- * Replaces a cache store with an empty one in memory, where every operation is a
- * pause point and Cache::lock() makes the other actions wait. Call it in `prepare`,
- * so each run starts with an empty cache.
+ * Replaces a cache store with one in memory, empty at the start of every run. Every
+ * operation is a pause point and Cache::lock() makes the other actions wait. After the
+ * check the original store is back, with its values.
  */
-final class InMemoryCache
+final class InMemoryCache implements Environment
 {
-    private const DRIVER = 'ordeal';
+    private readonly PausingArrayStore $pausingStore;
 
-    private function __construct(private readonly PausingArrayStore $store)
+    private Repository $repository;
+
+    private Store $originalStore;
+
+    public function __construct(private readonly ?string $store = null)
     {
-    }
-
-    /** Classes that were given the cache before this call keep the old store. */
-    public static function replace(?string $store = null): self
-    {
-        $store ??= Cache::getDefaultDriver();
-        $pausingStore = new PausingArrayStore(PausePoints::all());
-
-        config(["cache.stores.{$store}" => ['driver' => self::DRIVER]]);
-
-        // Not static, as Laravel binds the closure to the cache manager.
-        Cache::extend(self::DRIVER, fn () => Cache::repository($pausingStore));
-        Cache::forgetDriver($store);
-        Cache::store($store); // creates it now: replacing another store changes the driver
-
-        return new self($pausingStore);
+        $this->pausingStore = new PausingArrayStore(PausePoints::all());
     }
 
     /**
@@ -46,8 +39,36 @@ final class InMemoryCache
      */
     public function pauseOnlyAfter(Closure $isPausePoint): self
     {
-        $this->store->pauseAt(PausePoints::only($isPausePoint));
+        $this->pausingStore->pauseAt(PausePoints::only($isPausePoint));
 
         return $this;
+    }
+
+    /** Changes the repository itself, so classes that already hold it follow. */
+    public function beforeCheck(array $actions): void
+    {
+        $repository = Cache::store($this->store);
+
+        if (!$repository instanceof Repository) {
+            throw new LogicException("InMemoryCache can only replace Laravel's own cache repository.");
+        }
+
+        $this->repository = $repository;
+        $this->originalStore = $this->repository->getStore();
+        $this->repository->setStore($this->pausingStore);
+    }
+
+    public function beforeRun(): void
+    {
+        $this->pausingStore->reset();
+    }
+
+    public function afterRun(): void
+    {
+    }
+
+    public function afterCheck(): void
+    {
+        $this->repository->setStore($this->originalStore);
     }
 }

@@ -14,6 +14,7 @@ use Ordeal\Results\Result;
 use Ordeal\Results\Status;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Throwable;
 
 final class ConcurrentCheckerTest extends TestCase
 {
@@ -51,7 +52,6 @@ final class ConcurrentCheckerTest extends TestCase
                 $counter['n'] = 0;
             }],
             rules: ['stays below 5' => fn (array $state) => $state['seen'] < 5],
-            rulesWhenFinished: [],
             observe: fn (ArrayObject $counter) => ['seen' => $counter['n']],
         );
 
@@ -91,7 +91,6 @@ final class ConcurrentCheckerTest extends TestCase
                 'A' => $this->insertThenReadId(1),
                 'B' => $this->insertThenReadId(2),
             ],
-            rules: [],
             rulesWhenFinished: ['each action read its own id' => function (array $state): bool {
                 $ids = $state['ids'];
                 ksort($ids);
@@ -206,8 +205,6 @@ final class ConcurrentCheckerTest extends TestCase
                     Pause::here('polls');
                 }
             }],
-            rules: [],
-            rulesWhenFinished: [],
             observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
         );
 
@@ -231,7 +228,6 @@ final class ConcurrentCheckerTest extends TestCase
                 }
             }],
             rules: ['stays 0' => fn (array $state) => $state['n'] === 0],
-            rulesWhenFinished: [],
             observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
         );
 
@@ -273,6 +269,46 @@ final class ConcurrentCheckerTest extends TestCase
         });
 
         $this->assertSame('stays 0', $result->brokenRule);
+    }
+
+    public function test_an_unfinished_action_does_not_run_its_catch_blocks(): void
+    {
+        $ran = [];
+
+        $this->checkUntilCounted(function (ArrayObject $counter) use (&$ran): void {
+            try {
+                $counter['n'] = 1;
+                Pause::here('set to 1');
+            } catch (Throwable) {
+                $ran[] = 'catch';
+            } finally {
+                $ran[] = 'finally';
+            }
+
+            $ran[] = 'rest of the action';
+        });
+
+        $this->assertSame(['finally'], $ran);
+    }
+
+    public function test_an_unfinished_worker_loop_that_catches_everything_ends(): void
+    {
+        $attempts = 0;
+
+        $result = $this->checkUntilCounted(function (ArrayObject $counter) use (&$attempts): void {
+            $counter['n'] = 1;
+
+            while (++$attempts < 10) { // the limit only keeps a broken checker from hanging
+                try {
+                    Pause::untilChanged('the job is done');
+                } catch (Throwable) {
+                    continue; // as a worker that logs the error and tries again
+                }
+            }
+        });
+
+        $this->assertSame('stays 0', $result->brokenRule);
+        $this->assertSame(1, $attempts);
     }
 
     public function test_waiting_inside_one_step_is_rejected(): void
@@ -335,17 +371,27 @@ final class ConcurrentCheckerTest extends TestCase
     public function test_each_action_uses_its_own_resources(): void
     {
         $resources = new class implements PerActionResources {
-            public ?string $current = null;
-            public int $runs = 0;
+            public ?string $current = 'selected before the check';
+
+            public function beforeCheck(array $actions): void
+            {
+            }
+
+            public function beforeRun(): void
+            {
+            }
 
             public function useFor(?string $action): void
             {
                 $this->current = $action;
             }
 
-            public function releaseAfterRun(): void
+            public function afterRun(): void
             {
-                $this->runs++;
+            }
+
+            public function afterCheck(): void
+            {
             }
         };
         $action = fn (string $name) => function (ArrayObject $db) use ($name, $resources): void {
@@ -354,17 +400,16 @@ final class ConcurrentCheckerTest extends TestCase
             $db['wrong'] += (int) ($resources->current !== $name);
         };
 
-        $result = (new ConcurrentChecker(resources: $resources))->check(
+        $result = (new ConcurrentChecker())->check(
             prepare: fn () => new ArrayObject(['wrong' => 0, 'checker' => $resources->current]),
             actions: ['A' => $action('A'), 'B' => $action('B')],
-            rules: [],
             rulesWhenFinished: ['every step used its own resources' => fn (array $state) =>
                 $state['wrong'] === 0 && $state['checker'] === null],
             observe: fn (ArrayObject $db) => $db->getArrayCopy(),
+            using: [$resources],
         );
 
         $this->assertSame(Status::Passed, $result->status);
-        $this->assertSame($result->explored, $resources->runs);
     }
 
     public function test_a_rule_broken_by_the_prepared_state_fails_at_the_start(): void
@@ -373,7 +418,6 @@ final class ConcurrentCheckerTest extends TestCase
             prepare: fn () => new ArrayObject(['n' => -1]),
             actions: ['A' => fn (ArrayObject $counter) => $counter['n'] = 0],
             rules: ['never negative' => fn (array $state) => $state['n'] >= 0],
-            rulesWhenFinished: [],
             observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
         );
 
@@ -387,8 +431,6 @@ final class ConcurrentCheckerTest extends TestCase
         $result = (new ConcurrentChecker())->check(
             prepare: fn () => 7,
             actions: ['A' => fn (int $orderId) => $orderId],
-            rules: [],
-            rulesWhenFinished: [],
             observe: fn (int $orderId) => ['orderId' => $orderId],
         );
 
@@ -403,7 +445,6 @@ final class ConcurrentCheckerTest extends TestCase
                 $db['rows']++;
                 Pause::defer('inserted row 1');
             }],
-            rules: [],
             rulesWhenFinished: ['nothing inserted' => fn (array $state) => $state['rows'] === 0],
             observe: fn (ArrayObject $db) => $db->getArrayCopy(),
         );
@@ -424,7 +465,6 @@ final class ConcurrentCheckerTest extends TestCase
                 Pause::here('done');
             }],
             rules: ['nothing inserted' => fn (array $state) => $state['rows'] === 0],
-            rulesWhenFinished: [],
             observe: fn (ArrayObject $db) => $db->getArrayCopy(),
         );
 
@@ -459,7 +499,6 @@ final class ConcurrentCheckerTest extends TestCase
             prepare: fn () => new ArrayObject(['n' => 0]),
             actions: ['A' => $action],
             rules: ['stays 0' => fn (array $state) => $state['n'] === 0],
-            rulesWhenFinished: [],
             observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
         );
     }
@@ -517,7 +556,6 @@ final class ConcurrentCheckerTest extends TestCase
         return (new ConcurrentChecker())->check(
             prepare: fn () => new ArrayObject(['n' => 0, 'locks' => []]),
             actions: $actions ?? ['A' => $action, 'B' => $action],
-            rules: [],
             rulesWhenFinished: ['both counted' => fn (array $state) => $state['n'] === 2],
             observe: fn (ArrayObject $counter) => $counter->getArrayCopy(),
         );

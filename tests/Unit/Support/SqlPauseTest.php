@@ -65,7 +65,6 @@ final class SqlPauseTest extends TestCase
         $result = (new ConcurrentChecker())->check(
             prepare: fn () => null,
             actions: ['A' => $action],
-            rules: [],
             rulesWhenFinished: ['always breaks, to get the trace' => fn () => false],
             observe: fn () => [],
         );

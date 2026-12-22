@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Ordeal;
 
 use Ordeal\Concurrent\ConcurrentChecker;
-use Ordeal\Contracts\PerActionResources;
 use Ordeal\InMemory\InMemoryChecker;
+use Ordeal\Sequential\FlowChecker;
 use Ordeal\Sequential\SequentialChecker;
 
 /** Starts a check. */
@@ -26,12 +26,17 @@ final class Ordeal
         return new SequentialChecker($maxSteps, $maxRuns);
     }
 
+    /** Checks only the sequences of actions you list, against a real app. */
+    public static function flows(): FlowChecker
+    {
+        return new FlowChecker();
+    }
+
     /** Checks every interleaving of concurrent actions, each in a Fiber. */
     public static function concurrent(
         int $maxRuns = ConcurrentChecker::DEFAULT_MAX_RUNS,
-        ?PerActionResources $resources = null,
         int $maxStepsPerRun = ConcurrentChecker::DEFAULT_MAX_STEPS_PER_RUN,
     ): ConcurrentChecker {
-        return new ConcurrentChecker($maxRuns, $resources, $maxStepsPerRun);
+        return new ConcurrentChecker($maxRuns, $maxStepsPerRun);
     }
 }

@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Concurrent;
+namespace Ordeal\Concurrent\Internal;
 
-use Ordeal\Contracts\PerActionResources;
+use Ordeal\Support\Scenario;
 
 /**
  * Holds the actions of one run and lets them affect each other: a step may release a
@@ -17,14 +17,10 @@ final class RunningActions
     /** @var array<string, RunningAction> */
     private array $actions = [];
 
-    /** @param array<string, callable(mixed): mixed> $actions */
-    public function __construct(
-        array $actions,
-        mixed $fixture,
-        private readonly ?PerActionResources $resources,
-    ) {
-        foreach ($actions as $name => $action) {
-            $this->actions[$name] = new RunningAction(static fn () => $action($fixture));
+    public function __construct(private readonly Scenario $scenario, mixed $fixture)
+    {
+        foreach (array_keys($scenario->actions) as $name) {
+            $this->actions[$name] = new RunningAction(static fn () => $scenario->run($name, $fixture));
         }
     }
 
@@ -53,12 +49,12 @@ final class RunningActions
 
     public function advance(string $name): ActionStep
     {
-        $this->resources?->useFor($name);
+        $this->scenario->useResourcesOf($name);
 
         try {
             $step = $this->actions[$name]->advance();
         } finally {
-            $this->resources?->useFor(null);
+            $this->scenario->useResourcesOf(null);
         }
 
         if ($step->kind !== StepKind::BlockedOnLock) {

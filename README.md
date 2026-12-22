@@ -48,7 +48,6 @@ $withdraw = function (object $wallet): bool {
 $result = Ordeal::concurrent()->check(
     prepare: fn () => (object) ['balance' => 100, 'paidOut' => 0],
     actions: ['A' => $withdraw, 'B' => $withdraw],
-    rules: [],
     rulesWhenFinished: [
         'never pay out more than the balance' => fn (array $state) => $state['paidOut'] <= 100,
     ],
@@ -87,11 +86,15 @@ You describe four things, and Ordeal does the rest:
 | `observe` | Returns the current state as an array |
 | `rules` | What must always be true of that state. A rule holds only if it returns `true` |
 
+`using` is optional. It lists what the actions run on, such as a database
+transaction, and Ordeal sets each one up and undoes it, even if the check throws.
+
 ### Choosing a checker
 
 | Checker | Tries | Use it for |
 |---|---|---|
 | `Ordeal::sequential()` | Every sequence of actions | Endpoints and services called one after another |
+| `Ordeal::flows()` | Only the sequences you list | A fast check of known flows |
 | `Ordeal::concurrent()` | Every interleaving of actions | Race conditions and deadlocks |
 | `Ordeal::inMemory()` | Every reachable state of an object | Entities and state machines, without a database |
 
@@ -104,7 +107,7 @@ that returns `false` was refused, and the search moves on.
 
 ```php
 use Ordeal\Bridge\Laravel\Endpoint;
-use Ordeal\Bridge\Laravel\Prepare;
+use Ordeal\Bridge\Laravel\RolledBackDatabase;
 use Ordeal\Bridge\PHPUnit\OrdealAssertions;
 use Ordeal\Ordeal;
 
@@ -114,27 +117,23 @@ class OrderTest extends TestCase
 
     public function test_no_order_of_calls_breaks_an_order(): void
     {
-        $prepare = Prepare::rolledBack(fn () => Order::factory()->create()->id);
         $call = fn (string $action) => fn (int $id) =>
             Endpoint::happened($this->postJson("/orders/{$id}/{$action}"));
 
-        try {
-            $result = Ordeal::sequential(maxSteps: 4)->check(
-                prepare: $prepare,
-                actions: [
-                    'pay' => $call('pay'),
-                    'ship' => $call('ship'),
-                    'cancel' => $call('cancel'),
-                ],
-                rules: [
-                    'cancelled orders keep no money' => fn (array $state) =>
-                        $state['status'] !== 'cancelled' || $state['charged'] === $state['refunded'],
-                ],
-                observe: fn (int $id) => Order::findOrFail($id)->only(['status', 'charged', 'refunded']),
-            );
-        } finally {
-            $prepare->cleanUp(); // rolls back the last run
-        }
+        $result = Ordeal::sequential(maxSteps: 4)->check(
+            prepare: fn () => Order::factory()->create()->id,
+            actions: [
+                'pay' => $call('pay'),
+                'ship' => $call('ship'),
+                'cancel' => $call('cancel'),
+            ],
+            observe: fn (int $id) => Order::findOrFail($id)->only(['status', 'charged', 'refunded']),
+            rules: [
+                'cancelled orders keep no money' => fn (array $state) =>
+                    $state['status'] !== 'cancelled' || $state['charged'] === $state['refunded'],
+            ],
+            using: [new RolledBackDatabase()], // the database is left as it was
+        );
 
         $this->assertCheckPasses($result); // on failure, the message is the full trace
     }
@@ -143,20 +142,24 @@ class OrderTest extends TestCase
 
 `Endpoint::happened()` treats 2xx and 3xx as done, 4xx as refused and 5xx as a bug.
 
-To run only certain flows instead of every order, list them. A refused step then
-fails the check, and `maxSteps` does not apply:
+To run only certain flows instead of every order, use `Ordeal::flows()`. A refused
+step then fails the check:
 
 ```php
-onlyFlows: [
-    ['pay', 'ship'],
-    ['pay', 'cancel'],
-],
+$result = Ordeal::flows()->check(
+    flows: [
+        ['pay', 'ship'],
+        ['pay', 'cancel'],
+    ],
+    // prepare, actions, observe, rules and using, as above
+);
 ```
 
 ### Concurrent actions
 
 `rules` are checked after every step, and `rulesWhenFinished` once all actions are
-done. Outside a database, mark where another action may run with `Pause`:
+done. Both are optional: exceptions, deadlocks and endless waits fail without any
+rule. Outside a database, mark where another action may run with `Pause`:
 
 | Method | Effect |
 |---|---|
@@ -243,10 +246,14 @@ serializable.
 | Integration | Setup | Transactions |
 |---|---|---|
 | PDO | Use `new PausingPdo($dsn, ...)` in place of `PDO` | Run as one step |
-| Laravel, shared connection | `SharedConnection::enable()` | Run as one step |
-| Laravel with MySQL, separate connections | `new SeparateConnections(...)` | Real, with row locks and deadlocks |
+| Laravel, shared connection | `using: [new SharedConnection()]` | Run as one step |
+| Laravel with MySQL, separate connections | `using: [new SeparateConnections(writableTables: [...])]` | Real, with row locks and deadlocks |
 
 The classes are in `Ordeal\Bridge\Pdo` and `Ordeal\Bridge\Laravel`.
+
+`new RolledBackDatabase()` in `using:` runs every run in a transaction and rolls it
+back. Do not combine it with `SeparateConnections`: the actions would not see the
+uncommitted rows `prepare` wrote.
 
 With a shared connection, a pass does not cover races *inside* transactions. Use
 separate connections for those.
@@ -258,13 +265,15 @@ only the pauses you need. It receives the SQL and its bindings, or `COMMIT` or
 `ROLLBACK`:
 
 ```php
-SharedConnection::enable()->pauseOnlyAfter(
+$sharedConnection = (new SharedConnection())->pauseOnlyAfter(
     fn (string $sql, array $bindings) =>
         str_starts_with($sql, 'select') && str_contains($sql, '`wallets`'),
 );
+
+// then: using: [$sharedConnection]
 ```
 
-`SharedConnection::enable()->pauseInsideTransactions()` also pauses inside
+`(new SharedConnection())->pauseInsideTransactions()` also pauses inside
 transactions, so you can look for those races on a database that is rolled back. It is
 less exact than separate connections: the actions see each other's uncommitted writes,
 row locks do not block, and a rollback can undo another action's writes. Confirm what
@@ -273,31 +282,35 @@ other action would wait.
 
 ### Laravel cache and locks
 
-`InMemoryCache::replace()` swaps a cache store for an empty one in memory. Every
-operation is a pause point, and `Cache::lock()` makes the other actions wait. Call it
-in `prepare`, so each run starts with an empty cache:
+`InMemoryCache` swaps a cache store for one in memory, empty at the start of every
+run. Every operation is a pause point, and `Cache::lock()` makes the other actions
+wait:
 
 ```php
 use Ordeal\Bridge\Laravel\InMemoryCache;
 
-$prepare = Prepare::rolledBack(function () {
-    InMemoryCache::replace(); // or replace('redis') for a named store
-
-    return Order::factory()->create()->id;
-});
+$result = Ordeal::concurrent()->check(
+    using: [new InMemoryCache()], // or new InMemoryCache('redis') for a named store
+    // prepare, actions, observe, rulesWhenFinished
+);
 ```
+
+Classes that already hold the cache use the store in memory too. After the check the
+original store is back, with its values.
 
 `pauseOnlyAfter()` works here too. It receives the operation as the trace shows it. When all
 the code under test uses the same lock, pausing only when it is released is enough,
 and leaves far fewer interleavings:
 
 ```php
-InMemoryCache::replace()->pauseOnlyAfter(
+$cache = (new InMemoryCache())->pauseOnlyAfter(
     fn (string $operation) => str_starts_with($operation, 'cache unlock'),
 );
 ```
 
 Locks do not time out: one that is never released is reported as a deadlock.
+
+### Separate connections
 
 > [!WARNING]
 > `SeparateConnections` **commits real data**. It limits writes to rows the check
@@ -307,22 +320,64 @@ Locks do not time out: one that is never released is reported as a deadlock.
 ```php
 use Ordeal\Bridge\Laravel\SeparateConnections;
 
-$db = new SeparateConnections(actions: ['A', 'B'], writableTables: ['orders', 'refunds']);
-
-try {
-    $result = Ordeal::concurrent(resources: $db)->check(
-        prepare: $db->prepare(fn () => Order::factory()->create()->id),
-        actions: ['A' => $refund, 'B' => $refund],
-        // rules, rulesWhenFinished, observe
-    );
-} finally {
-    $db->cleanUp();
-}
+$result = Ordeal::concurrent()->check(
+    using: [new SeparateConnections(writableTables: ['orders', 'refunds'])],
+    prepare: fn () => Order::factory()->create()->id,
+    actions: ['A' => $refund, 'B' => $refund],
+    // observe, rules, rulesWhenFinished
+);
 ```
 
 It needs MySQL 8.0 or MariaDB 10.2.4 or newer, and an auto-increment id and no
 triggers on every writable table. Avoid inserting several rows at once with ids you
 chose yourself.
+
+### Your own environment
+
+Anything else that must be reset between runs can be an environment. This one
+empties a folder before every run:
+
+```php
+use Ordeal\Contracts\Environment;
+
+final class EmptyFolder implements Environment
+{
+    public function __construct(private readonly string $folder)
+    {
+    }
+
+    public function beforeCheck(array $actions): void
+    {
+    }
+
+    public function beforeRun(): void
+    {
+        foreach (glob("{$this->folder}/*") as $file) {
+            unlink($file);
+        }
+    }
+
+    public function afterRun(): void
+    {
+    }
+
+    public function afterCheck(): void
+    {
+    }
+}
+```
+
+| Method | Called |
+|---|---|
+| `beforeCheck()` | Once, before the first run, with the action names |
+| `beforeRun()` | Before every `prepare` |
+| `afterRun()` | After every run, even one that stopped early |
+| `afterCheck()` | Once, when the check ends, even if it threw |
+
+Environments are set up in the order you list them and undone in reverse. An after
+method is only called if its before method returned. If each concurrent action needs
+its own resource, implement `PerActionResources`, which adds `useFor()`. If undoing
+fails, the check throws, and the message includes its result.
 
 ## Limitations
 
@@ -331,8 +386,8 @@ chose yourself.
 - The code must behave the same on every run, so fake clocks, randomness and external calls.
 - `observe` must return everything the rules depend on.
 - Concurrent actions switch only at pause points and queries.
-- Caches, queues and files are not reset between runs unless `prepare` does it. For
-  the Laravel cache, use `InMemoryCache`.
+- Caches, queues and files are not reset between runs unless `prepare` or an
+  environment does it. For the Laravel cache, use `InMemoryCache`.
 
 ## Examples
 

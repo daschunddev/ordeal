@@ -7,7 +7,11 @@ namespace Ordeal\Bridge\Pdo;
 use Ordeal\Support\SqlPause;
 use PDOStatement;
 
-/** Pauses after each execute() of a prepared statement. Created by PausingPdo. */
+/**
+ * Pauses after each execute() of a prepared statement. Created by PausingPdo.
+ *
+ * @internal
+ */
 final class PausingStatement extends PDOStatement
 {
     protected function __construct()

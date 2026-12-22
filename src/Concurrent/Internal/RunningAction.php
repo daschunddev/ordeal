@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Concurrent;
+namespace Ordeal\Concurrent\Internal;
 
 use Closure;
 use Fiber;
@@ -19,11 +19,12 @@ final class RunningAction
 
     private readonly ActionPauseState $pauseState;
 
-    private bool $isBlockedOnLock = false;
+    private StepKind $lastStep = StepKind::Ran;
 
-    private bool $isWaitingForChange = false;
-
-    /** Another action changed the state since this one last looked at it. */
+    /**
+     * Another action changed the state since this one last looked at it. This can
+     * happen before the action waits, so it is not part of $lastStep.
+     */
     private bool $hasNews = false;
 
     /** @param Closure(): mixed $action */
@@ -40,25 +41,27 @@ final class RunningAction
 
     public function isBlockedOnLock(): bool
     {
-        return $this->isBlockedOnLock;
+        return $this->lastStep === StepKind::BlockedOnLock;
     }
 
     public function isWaitingForChange(): bool
     {
-        return $this->isWaitingForChange;
+        return $this->lastStep === StepKind::WaitingForChange;
     }
 
     public function canRun(): bool
     {
-        $isAsleep = $this->isWaitingForChange && !$this->hasNews;
+        $isAsleep = $this->isWaitingForChange() && !$this->hasNews;
 
-        return !$this->isFinished() && !$this->isBlockedOnLock && !$isAsleep;
+        return !$this->isFinished() && !$this->isBlockedOnLock() && !$isAsleep;
     }
 
     /** Another action moved on, so it may have released the lock. */
     public function retryLock(): void
     {
-        $this->isBlockedOnLock = false;
+        if ($this->isBlockedOnLock()) {
+            $this->lastStep = StepKind::Ran;
+        }
     }
 
     public function noticeChange(): void
@@ -69,23 +72,20 @@ final class RunningAction
     /** Runs the action up to its next pause, or to its end. */
     public function advance(): ActionStep
     {
-        if ($this->isWaitingForChange || !$this->fiber->isStarted()) {
+        if ($this->isWaitingForChange() || !$this->fiber->isStarted()) {
             $this->hasNews = false; // it looks at the state from here
         }
 
-        $this->isWaitingForChange = false;
-
         $step = $this->resume();
-
-        $this->isBlockedOnLock = $step->kind === StepKind::BlockedOnLock;
-        $this->isWaitingForChange = $step->kind === StepKind::WaitingForChange;
+        $this->lastStep = $step->kind;
 
         return $step;
     }
 
     /**
-     * Destroys an unfinished fiber, which runs its finally blocks. Suspending there is
-     * a fatal error in PHP, so the action is told it can no longer pause.
+     * Destroys an unfinished fiber, which runs its finally blocks. Fiber::throw() would
+     * also run its catch blocks, so app code would go on after the run. Suspending in a
+     * finally block is a fatal error in PHP, so the action is told it cannot pause.
      */
     public function abandon(): void
     {

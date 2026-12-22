@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Ordeal\InMemory;
 
 use InvalidArgumentException;
+use Ordeal\InMemory\Internal\InMemorySearch;
+use Ordeal\InMemory\Internal\ScenarioDefinition;
 use Ordeal\Results\Result;
 
 /**

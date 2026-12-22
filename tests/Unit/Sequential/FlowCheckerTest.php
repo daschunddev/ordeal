@@ -8,11 +8,11 @@ use ArrayObject;
 use InvalidArgumentException;
 use Ordeal\Results\Result;
 use Ordeal\Results\Status;
-use Ordeal\Sequential\SequentialChecker;
+use Ordeal\Sequential\FlowChecker;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
-final class ListedFlowsTest extends TestCase
+final class FlowCheckerTest extends TestCase
 {
     public function test_runs_only_the_listed_flows(): void
     {
@@ -21,14 +21,6 @@ final class ListedFlowsTest extends TestCase
         $this->assertSame(Status::Passed, $result->status);
         $this->assertSame(2, $result->explored);
         $this->assertStringContainsString('2 listed flows (other orders not tried)', $result->report());
-    }
-
-    public function test_every_order_is_still_the_default(): void
-    {
-        $result = $this->checkOrder(null);
-
-        $this->assertSame('cancelled orders keep no money', $result->brokenRule);
-        $this->assertSame(['pay', 'cancel'], $result->trace->labels());
     }
 
     public function test_a_listed_flow_that_breaks_a_rule_fails_with_its_trace(): void
@@ -63,21 +55,6 @@ final class ListedFlowsTest extends TestCase
         $this->assertSame(['pay', 'crash: threw RuntimeException'], $result->trace->labels());
     }
 
-    public function test_a_flow_may_be_longer_than_max_steps(): void
-    {
-        $result = $this->checkOrder([['pay', 'ship', 'reopen', 'pay', 'ship']], maxSteps: 1);
-
-        $this->assertSame(Status::Passed, $result->status);
-    }
-
-    public function test_stops_with_limit_reached_at_the_run_limit(): void
-    {
-        $result = $this->checkOrder([['pay'], ['cancel']], maxRuns: 1);
-
-        $this->assertSame(Status::LimitReached, $result->status);
-        $this->assertSame(1, $result->explored);
-    }
-
     public function test_an_unknown_action_is_rejected(): void
     {
         $this->expectException(InvalidArgumentException::class);
@@ -103,8 +80,8 @@ final class ListedFlowsTest extends TestCase
         return ['no flows' => [[]], 'a flow without actions' => [[['pay'], []]]];
     }
 
-    /** @param list<list<string>>|null $onlyFlows */
-    private function checkOrder(?array $onlyFlows, int $maxSteps = 4, int $maxRuns = 100): Result
+    /** @param list<list<string>> $flows */
+    private function checkOrder(array $flows): Result
     {
         $move = static fn (string $from, string $to, int $charged) =>
             static function (ArrayObject $order) use ($from, $to, $charged): bool {
@@ -118,7 +95,8 @@ final class ListedFlowsTest extends TestCase
                 return true;
             };
 
-        return (new SequentialChecker($maxSteps, $maxRuns))->check(
+        return (new FlowChecker())->check(
+            flows: $flows,
             prepare: fn () => new ArrayObject(['status' => 'new', 'charged' => 0]),
             actions: [
                 'pay' => $move('new', 'paid', 50),
@@ -137,7 +115,6 @@ final class ListedFlowsTest extends TestCase
             rules: ['cancelled orders keep no money' =>
                 fn (array $state) => $state['status'] !== 'cancelled' || $state['charged'] === 0],
             observe: fn (ArrayObject $order) => $order->getArrayCopy(),
-            onlyFlows: $onlyFlows,
         );
     }
 }

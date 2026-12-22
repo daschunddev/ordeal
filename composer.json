@@ -8,7 +8,7 @@
     },
     "suggest": {
         "phpunit/phpunit": "For Ordeal\\Bridge\\PHPUnit\\OrdealAssertions",
-        "laravel/framework": "For Ordeal\\Bridge\\Laravel (SharedConnection, SeparateConnections, Prepare, Endpoint)"
+        "laravel/framework": "For Ordeal\\Bridge\\Laravel (RolledBackDatabase, SharedConnection, SeparateConnections, InMemoryCache, Endpoint)"
     },
     "conflict": {
         "laravel/framework": "<10.43"

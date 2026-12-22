@@ -2,7 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Results;
+namespace Ordeal\Results\Internal;
+
+use Ordeal\Results\ExploredIn;
+use Ordeal\Results\Result;
+use Ordeal\Results\Status;
+use Ordeal\Results\TraceStep;
 
 /**
  * Writes a result as text.

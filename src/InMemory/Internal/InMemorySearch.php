@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\InMemory;
+namespace Ordeal\InMemory\Internal;
 
 use Ordeal\Results\ExploredIn;
 use Ordeal\Results\Result;

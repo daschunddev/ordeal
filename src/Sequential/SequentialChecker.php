@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Ordeal\Sequential;
 
 use InvalidArgumentException;
+use Ordeal\Contracts\Environment;
 use Ordeal\Results\Result;
+use Ordeal\Sequential\Internal\SequentialSearch;
+use Ordeal\Support\Environments;
 use Ordeal\Support\Rules;
 use Ordeal\Support\Scenario;
 
@@ -35,32 +38,33 @@ final class SequentialChecker
      * fixture, and an action returns false to refuse. $rules are checked after every
      * action on what $observe returns, so it must cover everything they depend on.
      *
-     * With $onlyFlows, runs just those flows instead. $maxSteps does not apply to
-     * them, and a refused step fails the check.
-     *
      * @param callable(): mixed $prepare
      * @param array<string, callable(mixed): mixed> $actions
-     * @param array<string, callable(array<string, mixed>): bool> $rules
      * @param callable(mixed): array<string, mixed> $observe
-     * @param list<list<string>>|null $onlyFlows action names, in the order to run them
+     * @param array<string, callable(array<string, mixed>): bool> $rules
+     * @param list<Environment> $using what the actions run on, set up in this order
      */
     public function check(
         callable $prepare,
         array $actions,
-        array $rules,
         callable $observe,
-        ?array $onlyFlows = null,
+        array $rules,
+        array $using = [],
     ): Result {
         if ($actions === []) {
             throw new InvalidArgumentException('SequentialChecker needs at least one action.');
         }
 
-        $scenario = new Scenario($prepare(...), $actions, new Rules($rules), $observe(...));
+        $scenario = new Scenario(
+            $prepare(...),
+            $actions,
+            new Rules($rules),
+            $observe(...),
+            new Environments($using),
+        );
 
-        if ($onlyFlows !== null) {
-            return (new ListedFlows($scenario, $onlyFlows, $this->maxRuns))->run();
-        }
+        $search = new SequentialSearch($scenario, $this->maxRuns);
 
-        return (new SequentialSearch($scenario, $this->maxRuns))->run($this->maxSteps);
+        return $scenario->check(fn (): Result => $search->run($this->maxSteps));
     }
 }

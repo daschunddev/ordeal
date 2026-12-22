@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Sequential;
+namespace Ordeal\Sequential\Internal;
 
 use InvalidArgumentException;
 use Ordeal\Results\ExploredIn;
@@ -33,10 +33,9 @@ final class ListedFlows
     public function __construct(
         private readonly Scenario $scenario,
         private readonly array $flows,
-        private readonly int $maxRuns,
     ) {
         if ($flows === []) {
-            throw new InvalidArgumentException('onlyFlows needs at least one flow.');
+            throw new InvalidArgumentException('FlowChecker needs at least one flow.');
         }
 
         foreach ($flows as $flow) {
@@ -47,10 +46,6 @@ final class ListedFlows
     public function run(): Result
     {
         foreach ($this->flows as $flow) {
-            if ($this->runs >= $this->maxRuns) {
-                return Result::limitReached($this->runs, self::EXPLORED_IN);
-            }
-
             $this->runs++;
             $result = $this->runFlow($flow);
 
@@ -129,7 +124,7 @@ final class ListedFlows
     private function assertRunnable(array $flow): void
     {
         if ($flow === []) {
-            throw new InvalidArgumentException('A flow in onlyFlows needs at least one action.');
+            throw new InvalidArgumentException('A flow needs at least one action.');
         }
 
         foreach ($flow as $name) {
@@ -137,7 +132,7 @@ final class ListedFlows
                 $known = implode(', ', array_keys($this->scenario->actions));
 
                 throw new InvalidArgumentException(
-                    "onlyFlows uses an unknown action '{$name}' (actions: {$known})."
+                    "A flow uses an unknown action '{$name}' (actions: {$known})."
                 );
             }
         }

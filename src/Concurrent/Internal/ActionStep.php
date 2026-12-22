@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Concurrent;
+namespace Ordeal\Concurrent\Internal;
 
 /**
  * Describes what an action did before handing control back.

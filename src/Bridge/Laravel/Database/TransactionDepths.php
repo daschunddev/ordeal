@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ordeal\Bridge\Laravel\Database;
 
-use Ordeal\Concurrent\ActionPauseState;
+use Ordeal\Concurrent\Internal\ActionPauseState;
 use WeakMap;
 
 /**

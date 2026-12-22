@@ -29,6 +29,13 @@ final class PausingArrayStore extends ArrayStore
         $this->pausePoints = $pausePoints;
     }
 
+    /** Unlike flush(), also forgets the locks, which an unfinished action may still hold. */
+    public function reset(): void
+    {
+        parent::flush();
+        $this->locks = [];
+    }
+
     public function get($key)
     {
         return $this->step("cache get {$key}", fn () => parent::get($key));

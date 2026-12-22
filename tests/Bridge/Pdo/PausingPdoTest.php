@@ -65,7 +65,6 @@ final class PausingPdoTest extends TestCase
                 return $db;
             },
             actions: ['A' => $increment, 'B' => $increment],
-            rules: [],
             rulesWhenFinished: ['both counted' => static fn (array $state) => $state['n'] === 2],
             observe: static fn (PDO $db) => ['n' => (int) $db->query('SELECT n FROM counter')->fetchColumn()],
         );

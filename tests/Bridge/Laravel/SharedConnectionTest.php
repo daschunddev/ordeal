@@ -13,6 +13,7 @@ use Ordeal\Bridge\Laravel\SharedConnection;
 use Ordeal\Concurrent\ConcurrentChecker;
 use Ordeal\Concurrent\Pause;
 use Ordeal\Tests\Fixtures\StubConnection;
+use Ordeal\Tests\Fixtures\StubDatabaseManager;
 use PHPUnit\Framework\TestCase;
 
 final class SharedConnectionTest extends TestCase
@@ -21,26 +22,21 @@ final class SharedConnectionTest extends TestCase
 
     private Connection $db;
 
+    private Connection $otherDb;
+
     protected function setUp(): void
     {
         $app = new Application();
+        $events = new Dispatcher($app);
         $this->db = new StubConnection();
-        $this->db->setEventDispatcher(new Dispatcher($app));
-        $app->instance('events', $this->db->getEventDispatcher());
-        $app->instance('db', new class ($this->db) {
-            public function __construct(private readonly Connection $db)
-            {
-            }
-
-            public function connection(): Connection
-            {
-                return $this->db;
-            }
-        });
+        $this->db->setEventDispatcher($events);
+        $this->otherDb = new StubConnection();
+        $this->otherDb->setEventDispatcher($events);
+        $app->instance('events', $events);
+        $app->instance('db', new StubDatabaseManager(['main' => $this->db, 'other' => $this->otherDb]));
 
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication($app);
-        SharedConnection::enable();
     }
 
     protected function tearDown(): void
@@ -83,7 +79,7 @@ final class SharedConnectionTest extends TestCase
 
     public function test_pauses_only_where_asked(): void
     {
-        SharedConnection::enable()->pauseOnlyAfter(
+        $onlyTheSecond = (new SharedConnection())->pauseOnlyAfter(
             fn (string $sql, array $bindings) => $bindings === [2],
         );
 
@@ -91,19 +87,17 @@ final class SharedConnectionTest extends TestCase
             $this->db->select('select ?', [1]);
             $this->db->select('select ?', [2]);
             $this->db->transaction(fn () => $this->db->select('select ?', [2]));
-        });
+        }, using: [$onlyTheSecond]);
 
         $this->assertSame(['A: select ? [2]', 'A: finished, returned NULL'], $steps);
     }
 
     public function test_can_pause_inside_a_transaction(): void
     {
-        SharedConnection::enable()->pauseInsideTransactions();
-
         $levelsAtPause = [];
         $steps = $this->steps(function (): void {
             $this->db->transaction(fn () => $this->db->select('select 1'));
-        }, $levelsAtPause);
+        }, $levelsAtPause, [(new SharedConnection())->pauseInsideTransactions()]);
 
         $this->assertSame(['A: select 1', 'A: COMMIT', 'A: finished, returned NULL'], $steps);
         $this->assertSame([0, 1, 0, 0], $levelsAtPause);
@@ -111,15 +105,13 @@ final class SharedConnectionTest extends TestCase
 
     public function test_each_action_pauses_at_its_own_commit_when_transactions_overlap(): void
     {
-        SharedConnection::enable()->pauseInsideTransactions();
         $transaction = fn () => $this->db->transaction(fn () => $this->db->select('select 1'));
 
         $result = (new ConcurrentChecker())->check(
             prepare: fn () => null,
             actions: ['A' => $transaction, 'B' => $transaction],
-            rules: [],
-            rulesWhenFinished: [],
             observe: fn () => [],
+            using: [(new SharedConnection())->pauseInsideTransactions()],
         );
 
         $this->assertSame(20, $result->explored); // 6!/(3!3!) orderings: query, COMMIT, finished
@@ -137,22 +129,69 @@ final class SharedConnectionTest extends TestCase
         $this->assertSame(['A: ROLLBACK', 'A: select 1', 'A: finished, returned NULL'], $steps);
     }
 
+    public function test_does_not_pause_on_other_connections(): void
+    {
+        $steps = $this->steps(function (): void {
+            $this->otherDb->select('select 1');
+            $this->otherDb->transaction(fn () => $this->otherDb->select('select 2'));
+        });
+
+        $this->assertSame(['A: finished, returned NULL'], $steps);
+    }
+
+    public function test_each_connection_pauses_once_per_query(): void
+    {
+        $steps = $this->steps(function (): void {
+            $this->db->select('select 1');
+            $this->otherDb->select('select 2');
+        }, using: [new SharedConnection('main'), new SharedConnection('other')]);
+
+        $this->assertSame(['A: select 1', 'A: select 2', 'A: finished, returned NULL'], $steps);
+    }
+
+    public function test_stops_pausing_when_the_check_ends(): void
+    {
+        $query = function (): void {
+            $this->db->select('select 1');
+        };
+
+        $this->steps($query);
+
+        $this->assertSame(['A: finished, returned NULL'], $this->steps($query, using: []));
+    }
+
+    public function test_can_be_used_for_a_second_check(): void
+    {
+        $sharedConnection = new SharedConnection();
+        $query = function (): void {
+            $this->db->select('select 1');
+        };
+
+        $this->steps($query, using: [$sharedConnection]);
+
+        $this->assertSame(
+            ['A: select 1', 'A: finished, returned NULL'],
+            $this->steps($query, using: [$sharedConnection]),
+        );
+    }
+
     /**
      * @param list<int> $levels transaction level each time the action paused
+     * @param list<SharedConnection>|null $using
      * @return list<string>
      */
-    private function steps(Closure $action, array &$levels = []): array
+    private function steps(Closure $action, array &$levels = [], ?array $using = null): array
     {
         $result = (new ConcurrentChecker())->check(
             prepare: fn () => null,
             actions: ['A' => $action],
-            rules: [],
             rulesWhenFinished: ['show the trace' => fn () => false],
             observe: function () use (&$levels): array {
                 $levels[] = $this->db->transactionLevel();
 
                 return [];
             },
+            using: $using ?? [new SharedConnection()],
         );
 
         return $result->trace->labels();

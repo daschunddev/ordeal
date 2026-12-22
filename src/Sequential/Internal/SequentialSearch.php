@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ordeal\Sequential;
+namespace Ordeal\Sequential\Internal;
 
 use Ordeal\Results\ExploredIn;
 use Ordeal\Results\Result;
